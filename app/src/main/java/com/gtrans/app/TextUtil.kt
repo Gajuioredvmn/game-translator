@@ -153,6 +153,53 @@ object ColorSampler {
         return Colors(bg = bg, fg = fg)
     }
 
+    /**
+     * 把文字底下的背景「還原」成一張小圖：切成約一行字大小的格子，每格只取接近底色的像素平均
+     * （排除文字和陰影），畫的時候放大平滑，漸層底色也能接得天衣無縫。
+     */
+    fun sampleTexture(bmp: Bitmap, rect: Rect, cellSize: Int): Bitmap {
+        val l = rect.left.coerceIn(0, bmp.width - 1)
+        val t = rect.top.coerceIn(0, bmp.height - 1)
+        val r = rect.right.coerceIn(l + 1, bmp.width)
+        val b = rect.bottom.coerceIn(t + 1, bmp.height)
+        val w = r - l
+        val h = b - t
+        val cs = cellSize.coerceAtLeast(6)
+        val cols = (w / cs).coerceIn(2, 64)
+        val rows = (h / cs).coerceIn(2, 32)
+        val px = IntArray(w * h)
+        bmp.getPixels(px, 0, w, l, t, w, h)
+        val out = IntArray(cols * rows)
+        val lumaHist = IntArray(256)
+        for (cy in 0 until rows) {
+            val y0 = cy * h / rows
+            val y1 = (cy + 1) * h / rows
+            for (cx in 0 until cols) {
+                val x0 = cx * w / cols
+                val x1 = (cx + 1) * w / cols
+                java.util.Arrays.fill(lumaHist, 0)
+                var n = 0
+                for (y in y0 until y1) for (x in x0 until x1) {
+                    lumaHist[luma(px[y * w + x]).coerceIn(0, 255)]++
+                    n++
+                }
+                // 出現最多的亮度 = 底色（文字只佔少數）
+                var mode = 0
+                for (i in 1..255) if (lumaHist[i] > lumaHist[mode]) mode = i
+                var sr = 0L; var sg = 0L; var sb = 0L; var m = 0
+                for (y in y0 until y1) for (x in x0 until x1) {
+                    val c = px[y * w + x]
+                    if (abs(luma(c) - mode) <= 18) {
+                        sr += Color.red(c); sg += Color.green(c); sb += Color.blue(c); m++
+                    }
+                }
+                out[cy * cols + cx] = if (m > 0) Color.rgb((sr / m).toInt(), (sg / m).toInt(), (sb / m).toInt())
+                else Color.rgb(mode, mode, mode)
+            }
+        }
+        return Bitmap.createBitmap(out, cols, rows, Bitmap.Config.ARGB_8888)
+    }
+
     private fun avg(bin: Int, n: IntArray, r: LongArray, g: LongArray, b: LongArray): Int {
         val c = n[bin].coerceAtLeast(1)
         return Color.rgb((r[bin] / c).toInt(), (g[bin] / c).toInt(), (b[bin] / c).toInt())

@@ -414,7 +414,7 @@ class TranslatorService : AccessibilityService() {
         for (b in boxes) {
             val prev = displayed.firstOrNull { TextUtil.similar(it.box.key, b.key) && TextUtil.overlap(it.box.rect, b.rect) > 0.3f }
             // 位置跟著最新畫面，顏色沿用，避免閃爍
-            val box = if (prev != null) b.copy(bg = prev.box.bg, fg = prev.box.fg) else b
+            val box = if (prev != null) b.copy(bg = prev.box.bg, fg = prev.box.fg, bgTex = prev.box.bgTex) else b
             val zh = tr.cached(b.key)
             if (zh != null) {
                 shown.add(Shown(box, zh))

@@ -19,6 +19,8 @@ data class TextBox(
     val lineCount: Int,
     val bg: Int,
     val fg: Int,
+    /** 還原後的背景小圖（蓋在英文上的底） */
+    val bgTex: android.graphics.Bitmap? = null,
 )
 
 /** 用 ML Kit 在手機上離線辨識英文。 */
@@ -50,13 +52,20 @@ class TextDetector {
             if (!isTranslatable(key)) continue
             if (r.rect.height() < 8 || r.rect.width() < 8) continue
             val colors = ColorSampler.sample(bmp, Rect(r.rect).apply { inset(-2, -2) })
+            // 蓋的範圍比字稍大一點，邊緣用還原的背景接上
+            val pad = maxOf(3, (r.lineHeight * 0.2f).toInt())
+            val patch = Rect(r.rect).apply {
+                inset(-pad, -pad)
+                intersect(0, 0, bmp.width, bmp.height)
+            }
+            val tex = ColorSampler.sampleTexture(bmp, patch, r.lineHeight.toInt())
             val screen = Rect(
-                bounds.left + (r.rect.left * sx).toInt(),
-                bounds.top + (r.rect.top * sy).toInt(),
-                bounds.left + (r.rect.right * sx).toInt(),
-                bounds.top + (r.rect.bottom * sy).toInt(),
+                bounds.left + (patch.left * sx).toInt(),
+                bounds.top + (patch.top * sy).toInt(),
+                bounds.left + (patch.right * sx).toInt(),
+                bounds.top + (patch.bottom * sy).toInt(),
             )
-            out.add(TextBox(key, screen, r.lineHeight * sy, r.lineCount, colors.bg, colors.fg))
+            out.add(TextBox(key, screen, r.lineHeight * sy, r.lineCount, colors.bg, colors.fg, tex))
         }
         return out
     }

@@ -29,6 +29,7 @@ class OverlayView(ctx: Context) : View(ctx) {
     private class Item(
         val rect: RectF,
         val bg: Int,
+        val tex: android.graphics.Bitmap?,
         val layout: StaticLayout,
         val pad: Float,
         val offsetY: Float,
@@ -37,6 +38,7 @@ class OverlayView(ctx: Context) : View(ctx) {
     private var items: List<Item> = emptyList()
     private val loc = IntArray(2)
     private val bgPaint = Paint().apply { style = Paint.Style.FILL }
+    private val texPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private val basePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         textLocale = Locale.TAIWAN
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
@@ -49,9 +51,9 @@ class OverlayView(ctx: Context) : View(ctx) {
 
     private fun build(s: Shown): Item {
         val box = s.box
-        val pad = max(2f, box.lineHeight * 0.12f)
+        // box.rect 已經包含外圍邊距；pad 是文字離邊的距離
+        val pad = max(3f, box.lineHeight * 0.2f)
         val rect = RectF(box.rect)
-        rect.inset(-pad, -pad)
         val availW = (rect.width() - 2 * pad).toInt().coerceAtLeast(16)
         val availH = rect.height() - 2 * pad
 
@@ -79,7 +81,7 @@ class OverlayView(ctx: Context) : View(ctx) {
         val h = max(fitHeight, layout.height)
         if (h > availH) rect.bottom = rect.top + h + 2 * pad
         val offsetY = if (box.lineCount == 1) max(0f, (availH - h) / 2f) else 0f
-        return Item(rect, box.bg, layout, pad, offsetY)
+        return Item(rect, box.bg, box.bgTex, layout, pad, offsetY)
     }
 
     private fun make(text: String, p: TextPaint, width: Int, align: Layout.Alignment): StaticLayout =
@@ -96,8 +98,14 @@ class OverlayView(ctx: Context) : View(ctx) {
         canvas.save()
         canvas.translate(-loc[0].toFloat(), -loc[1].toFloat())
         for (it in items) {
-            bgPaint.color = it.bg
-            canvas.drawRect(it.rect, bgPaint)
+            val tex = it.tex
+            if (tex != null && !tex.isRecycled) {
+                // 底下的英文用還原的背景蓋掉（平滑放大，跟遊戲的漸層接在一起）
+                canvas.drawBitmap(tex, null, it.rect, texPaint)
+            } else {
+                bgPaint.color = it.bg
+                canvas.drawRect(it.rect, bgPaint)
+            }
             canvas.save()
             canvas.translate(it.rect.left + it.pad, it.rect.top + it.pad + it.offsetY)
             it.layout.draw(canvas)
