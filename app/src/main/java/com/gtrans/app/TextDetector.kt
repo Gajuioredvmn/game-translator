@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.util.concurrent.TimeUnit
@@ -43,9 +44,18 @@ class TextDetector {
             val bb = block.boundingBox ?: continue
             val lines = block.lines
             if (lines.isEmpty()) continue
-            val heights = lines.mapNotNull { it.boundingBox?.height() }
-            val lh = if (heights.isEmpty()) bb.height().toFloat() else heights.average().toFloat()
-            raws.add(Raw(lines.joinToString("\n") { it.text }, Rect(bb), lh, lines.size))
+            // 每一行先檢查：按鈕圖示（START、R1…）要拿掉，同一行中間空很大的要拆開
+            val perLine = lines.map { splitLine(it) }
+            val untouched = perLine.all { it.size == 1 && it[0].whole }
+            if (untouched) {
+                val heights = lines.mapNotNull { it.boundingBox?.height() }
+                val lh = if (heights.isEmpty()) bb.height().toFloat() else heights.average().toFloat()
+                raws.add(Raw(lines.joinToString("\n") { it.text }, Rect(bb), lh, lines.size))
+            } else {
+                for (segs in perLine) for (seg in segs) {
+                    raws.add(Raw(seg.text, seg.rect, seg.rect.height().toFloat(), 1))
+                }
+            }
         }
 
         val sx = bounds.width().toFloat() / bmp.width
@@ -78,10 +88,81 @@ class TextDetector {
 
     fun close() = recognizer.close()
 
+    private class Seg(val text: String, val rect: Rect, val whole: Boolean)
+
+    /**
+     * 一行字拆成真正要翻的片段：
+     * - 中間空隙超過 1.2 個字高就拆開（例如「START    Pause」是按鈕圖示 + 說明）
+     * - 片段開頭/結尾的按鈕名稱（START、SELECT、R1、A…）不翻也不蓋，保留遊戲原本的圖示
+     */
+    private fun splitLine(line: Text.Line): List<Seg> {
+        val lb = line.boundingBox ?: return emptyList()
+        val els = line.elements.filter { it.boundingBox != null }.sortedBy { it.boundingBox!!.left }
+        if (els.isEmpty()) return listOf(Seg(line.text, Rect(lb), true))
+        val gapLimit = lb.height() * 1.2f
+        val groups = ArrayList<MutableList<Text.Element>>()
+        var cur = mutableListOf(els[0])
+        for (i in 1 until els.size) {
+            val gap = els[i].boundingBox!!.left - els[i - 1].boundingBox!!.right
+            if (gap > gapLimit) {
+                groups.add(cur)
+                cur = mutableListOf()
+            }
+            cur.add(els[i])
+        }
+        groups.add(cur)
+        val out = ArrayList<Seg>()
+        var changed = groups.size > 1
+        for (g in groups) {
+            val trimmed = g.toMutableList()
+            val lh = lb.height().toFloat()
+            while (trimmed.size > 1 && isButton(trimmed[0], trimmed[1], lh, first = true)) { trimmed.removeAt(0); changed = true }
+            while (trimmed.size > 1 && isButton(trimmed.last(), trimmed[trimmed.size - 2], lh, first = false)) {
+                trimmed.removeAt(trimmed.size - 1); changed = true
+            }
+            if (trimmed.size == 1 && groups.size > 1 && isButtonWord(trimmed[0].text)) { changed = true; continue }
+            val r = Rect(trimmed[0].boundingBox!!)
+            for (e in trimmed) r.union(e.boundingBox!!)
+            out.add(Seg(trimmed.joinToString(" ") { it.text }, r, false))
+        }
+        if (!changed && out.size == 1) return listOf(Seg(line.text, Rect(lb), true))
+        return out
+    }
+
+    /** 全大寫、而且是按鈕名稱（Select、A new day 這種一般句子的字不算）。 */
+    private fun isButtonWord(t: String): Boolean {
+        val w = t.trim().trim('(', ')', '[', ']', ':')
+        return w.isNotEmpty() && w.none { it.isLowerCase() } && w in BUTTONS
+    }
+
+    /** 單一字母的按鈕（A、B、X…）要跟旁邊的字隔開一段距離才算按鈕。 */
+    private fun isButton(e: Text.Element, neighbor: Text.Element, lh: Float, first: Boolean): Boolean {
+        if (!isButtonWord(e.text)) return false
+        if (e.text.trim().trim('(', ')', '[', ']', ':').length > 1) return true
+        val a = e.boundingBox ?: return false
+        val b = neighbor.boundingBox ?: return false
+        val gap = if (first) b.left - a.right else a.left - b.right
+        return gap > lh * 0.6f
+    }
+
+    companion object {
+        private val BUTTONS = setOf(
+            "START", "SELECT", "L1", "L2", "L3", "R1", "R2", "R3", "LB", "RB", "LT", "RT", "ZL", "ZR",
+            "A", "B", "X", "Y", "L", "R", "+", "-", "OPTIONS", "MENU", "SHARE",
+        )
+    }
+
     private fun isTranslatable(s: String): Boolean {
         if (TextUtil.hasCjk(s)) return false
         val letters = TextUtil.letterCount(s)
         if (letters < 3) return false
+        // 字母表、鍵盤（A B C D…）這種一個字母一格的不是句子，不翻
+        val tokens = s.split(' ').filter { it.isNotBlank() }
+        if (tokens.isNotEmpty() && tokens.count { it.length <= 1 }.toFloat() / tokens.size >= 0.5f) return false
+        if (tokens.none { w -> w.count { it.isLetter() } >= 3 }) return false
+        // 一整串沒有空白的長字母（例如 abcdefghijklmn）也不是句子
+        if (tokens.size == 1 && tokens[0].length >= 10 && tokens[0].all { it.isLetterOrDigit() } &&
+            tokens[0].lowercase().let { w -> w.zipWithNext().count { (a, b) -> b - a == 1 } >= w.length / 2 }) return false
         val visible = s.count { !it.isWhitespace() }
         return visible > 0 && letters.toFloat() / visible >= 0.45f
     }

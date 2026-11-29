@@ -421,10 +421,11 @@ class TranslatorService : AccessibilityService() {
             val prev = if (pi >= 0) displayed[pi] else null
             if (pi >= 0) used[pi] = true
             // 位置、大小、背景鎖住：沒有明顯移動就沿用第一次的，不跟著每次辨識的小誤差跳動
+            // 新框完全在舊框裡 → 沿用舊的；新框比較大（對話框還在展開）→ 換成新的，英文才不會漏出來
             val box = when {
                 prev == null -> b
-                TextUtil.overlap(prev.box.rect, b.rect) > 0.6f -> prev.box
-                else -> b.copy(bg = prev.box.bg, fg = prev.box.fg, bgTex = prev.box.bgTex)
+                Rect(prev.box.rect).contains(b.rect) -> prev.box
+                else -> b.copy(fg = prev.box.fg)
             }
             // 已經顯示中、或上一次就看到同一句 = 打字效果跑完了
             val stable = if (ocr) {

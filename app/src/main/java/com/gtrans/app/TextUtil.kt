@@ -197,6 +197,30 @@ object ColorSampler {
                 else Color.rgb(mode, mode, mode)
             }
         }
+        // 格子裡有圖示（例如手指游標）時那格會跟周圍差很多：換成周圍正常格子的平均，避免一團模糊
+        val lumas = out.map { luma(it) }.sorted()
+        val med = lumas[lumas.size / 2]
+        val ok = BooleanArray(out.size) { abs(luma(out[it]) - med) <= 45 }
+        var gr = 0L; var gg = 0L; var gb = 0L; var gn = 0
+        for (i in out.indices) if (ok[i]) { gr += Color.red(out[i]); gg += Color.green(out[i]); gb += Color.blue(out[i]); gn++ }
+        if (gn > 0 && gn < out.size) {
+            val fixed = out.copyOf()
+            for (cy in 0 until rows) for (cx in 0 until cols) {
+                val i = cy * cols + cx
+                if (ok[i]) continue
+                var sr = 0L; var sg = 0L; var sb = 0L; var n = 0
+                for (dy in -2..2) for (dx in -2..2) {
+                    val x = cx + dx; val y = cy + dy
+                    if (x < 0 || y < 0 || x >= cols || y >= rows) continue
+                    val j = y * cols + x
+                    if (!ok[j]) continue
+                    sr += Color.red(out[j]); sg += Color.green(out[j]); sb += Color.blue(out[j]); n++
+                }
+                fixed[i] = if (n > 0) Color.rgb((sr / n).toInt(), (sg / n).toInt(), (sb / n).toInt())
+                else Color.rgb((gr / gn).toInt(), (gg / gn).toInt(), (gb / gn).toInt())
+            }
+            return Bitmap.createBitmap(fixed, cols, rows, Bitmap.Config.ARGB_8888)
+        }
         return Bitmap.createBitmap(out, cols, rows, Bitmap.Config.ARGB_8888)
     }
 
