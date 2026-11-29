@@ -82,6 +82,22 @@ object Signature {
         return n
     }
 
+    /** 只算指定範圍（截圖座標）內有幾格變了。 */
+    fun changedCellsIn(a: ByteArray, b: ByteArray, rects: List<Rect>, imgW: Int, imgH: Int): Int {
+        var n = 0
+        for (r in rects) {
+            val x0 = (r.left * W / imgW).coerceIn(0, W - 1)
+            val x1 = (r.right * W / imgW).coerceIn(0, W - 1)
+            val y0 = (r.top * H / imgH).coerceIn(0, H - 1)
+            val y1 = (r.bottom * H / imgH).coerceIn(0, H - 1)
+            for (y in y0..y1) for (x in x0..x1) {
+                val i = y * W + x
+                if (abs((a[i].toInt() and 0xFF) - (b[i].toInt() and 0xFF)) > 8) n++
+            }
+        }
+        return n
+    }
+
     /** 整個畫面幾乎全黑（截圖可能失敗）。 */
     fun isBlack(a: ByteArray): Boolean = a.all { (it.toInt() and 0xFF) < 6 }
 }
@@ -123,15 +139,17 @@ object ColorSampler {
         for (i in count.indices) if (count[i] > count[bgBin]) bgBin = i
         val bg = avg(bgBin, count, sumR, sumG, sumB)
 
+        // 字色一定要跟底色有明顯的亮度差（漸層底色的另一種灰不算字色）
+        val bgL = luma(bg)
         var fgBin = -1
         for (i in count.indices) {
             if (count[i] == 0 || i == bgBin) continue
             val c = avg(i, count, sumR, sumG, sumB)
-            if (dist(c, bg) < 90.0) continue
+            if (abs(luma(c) - bgL) < 110) continue
             if (fgBin == -1 || count[i] > count[fgBin]) fgBin = i
         }
         val fg = if (fgBin >= 0) avg(fgBin, count, sumR, sumG, sumB)
-        else if (luma(bg) > 140) Color.BLACK else Color.WHITE
+        else if (bgL > 140) Color.BLACK else Color.WHITE
         return Colors(bg = bg, fg = fg)
     }
 

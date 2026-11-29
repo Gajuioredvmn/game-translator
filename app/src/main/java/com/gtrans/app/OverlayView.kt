@@ -2,6 +2,7 @@ package com.gtrans.app
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -49,8 +50,8 @@ class OverlayView(ctx: Context) : View(ctx) {
 
         val p = TextPaint(basePaint)
         p.color = box.fg
-        // 中文字看起來比英文大，起始字級抓英文行高的 0.8 倍
-        var size = (box.lineHeight * 0.8f).coerceIn(12f, 140f)
+        // 中文字看起來比英文大，起始字級抓英文行高的 0.9 倍
+        var size = (box.lineHeight * 0.9f).coerceIn(12f, 140f)
         val minSize = max(11f, box.lineHeight * 0.5f)
         val align = if (box.lineCount == 1) Layout.Alignment.ALIGN_CENTER else Layout.Alignment.ALIGN_NORMAL
         p.textSize = size
@@ -60,6 +61,11 @@ class OverlayView(ctx: Context) : View(ctx) {
             p.textSize = size
             layout = make(s.zh, p, availW, align)
         }
+        // 跟遊戲原本的字一樣加一點陰影，任何底色上都看得清楚
+        val fgLight = (Color.red(box.fg) * 3 + Color.green(box.fg) * 6 + Color.blue(box.fg)) / 10 > 128
+        p.setShadowLayer(max(1.5f, size * 0.08f), size * 0.05f, size * 0.05f,
+            if (fgLight) Color.argb(200, 0, 0, 0) else Color.argb(160, 255, 255, 255))
+        layout = make(s.zh, p, availW, align)
         // 真的放不下就把底框往下延伸，不讓字超出底色
         if (layout.height > availH) rect.bottom = rect.top + layout.height + 2 * pad
         val offsetY = if (box.lineCount == 1) max(0f, (availH - layout.height) / 2f) else 0f

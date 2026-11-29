@@ -49,6 +49,10 @@ class TranslatorService : AccessibilityService() {
     @Volatile private var useFullDisplay = false
     @Volatile private var probeDisplay = false
     private var blackCooldown = 0
+    private var probePositives = 0
+    @Volatile private var shownCount = 0
+    @Volatile private var lastPeekAt = 0L
+    @Volatile private var forcePeek = false
     private var windowFailures = 0
     private var secureNotified = false
 
@@ -206,7 +210,23 @@ class TranslatorService : AccessibilityService() {
             scheduleNext(700)
             return
         }
-        if (useFullDisplay || probeDisplay) captureDisplay(t) else captureWindow(t)
+        when {
+            probeDisplay -> captureDisplay(t, hide = true, probing = true)
+            useFullDisplay -> {
+                // 相容模式：畫面上沒有中文時直接截；有中文時大多數時間「不藏」直接截，
+                // 只偶爾（或畫面明顯變化時）藏起來一瞬間，確認底下的英文有沒有換
+                val now = SystemClock.uptimeMillis()
+                val sincePeek = now - lastPeekAt
+                val needPeek = shownCount > 0 &&
+                    (sincePeek > PEEK_MS || (forcePeek && sincePeek > MIN_PEEK_GAP_MS))
+                if (needPeek) {
+                    lastPeekAt = now
+                    forcePeek = false
+                }
+                captureDisplay(t, hide = needPeek, probing = false)
+            }
+            else -> captureWindow(t)
+        }
     }
 
     private fun captureWindow(t: Target) {
@@ -215,42 +235,55 @@ class TranslatorService : AccessibilityService() {
             takeScreenshotOfWindow(t.id, ex, object : TakeScreenshotCallback {
                 override fun onSuccess(result: ScreenshotResult) {
                     windowFailures = 0
-                    handleShot(result, t.bounds, fromDisplay = false)
+                    handleShot(result, t.bounds, fromDisplay = false, clean = true, probing = false)
                 }
 
                 override fun onFailure(errorCode: Int) = handleFailure(errorCode)
             })
         } catch (e: Throwable) {
             Log.w(TAG, "takeScreenshotOfWindow", e)
-            useFullDisplay = true
+            switchToFullDisplay()
             scheduleNext(300)
         }
     }
 
-    /** 截整個螢幕：截圖前先把中文藏起來，截完馬上顯示回來。 */
-    private fun captureDisplay(t: Target) {
+    /** 截整個螢幕。hide=true 時截圖前先把中文藏起來，截完馬上顯示回來。 */
+    private fun captureDisplay(t: Target, hide: Boolean, probing: Boolean) {
         val ex = captureExecutor ?: return
-        main.post {
-            overlay?.visibility = View.INVISIBLE
-            captureHandler?.postDelayed({
-                try {
-                    takeScreenshot(Display.DEFAULT_DISPLAY, ex, object : TakeScreenshotCallback {
-                        override fun onSuccess(result: ScreenshotResult) {
-                            main.post { overlay?.visibility = View.VISIBLE }
-                            handleShot(result, t.bounds, fromDisplay = true)
-                        }
+        val hidden = hide && shownCount > 0
+        val clean = hidden || shownCount == 0
+        val shoot = Runnable {
+            try {
+                takeScreenshot(Display.DEFAULT_DISPLAY, ex, object : TakeScreenshotCallback {
+                    override fun onSuccess(result: ScreenshotResult) {
+                        if (hidden) main.post { overlay?.visibility = View.VISIBLE }
+                        handleShot(result, t.bounds, fromDisplay = true, clean = clean, probing = probing)
+                    }
 
-                        override fun onFailure(errorCode: Int) {
-                            main.post { overlay?.visibility = View.VISIBLE }
-                            handleFailure(errorCode)
-                        }
-                    })
-                } catch (e: Throwable) {
-                    main.post { overlay?.visibility = View.VISIBLE }
-                    scheduleNext(500)
-                }
-            }, 40)
+                    override fun onFailure(errorCode: Int) {
+                        if (hidden) main.post { overlay?.visibility = View.VISIBLE }
+                        handleFailure(errorCode)
+                    }
+                })
+            } catch (e: Throwable) {
+                if (hidden) main.post { overlay?.visibility = View.VISIBLE }
+                scheduleNext(500)
+            }
         }
+        if (hidden) {
+            main.post {
+                overlay?.visibility = View.INVISIBLE
+                captureHandler?.postDelayed(shoot, 34)
+            }
+        } else {
+            shoot.run()
+        }
+    }
+
+    private fun switchToFullDisplay() {
+        if (useFullDisplay) return
+        useFullDisplay = true
+        toast("這個遊戲改用相容截圖模式（中文偶爾會閃一下）")
     }
 
     private fun handleFailure(code: Int) {
@@ -266,13 +299,13 @@ class TranslatorService : AccessibilityService() {
             }
             else -> {
                 windowFailures++
-                if (!useFullDisplay && windowFailures >= 3) useFullDisplay = true
+                if (windowFailures >= 5) switchToFullDisplay()
                 scheduleNext(400)
             }
         }
     }
 
-    private fun handleShot(result: ScreenshotResult, bounds: Rect, fromDisplay: Boolean) {
+    private fun handleShot(result: ScreenshotResult, bounds: Rect, fromDisplay: Boolean, clean: Boolean, probing: Boolean) {
         val hb = result.hardwareBuffer
         val bmp: Bitmap? = try {
             val hw = Bitmap.wrapHardwareBuffer(hb, result.colorSpace)
@@ -290,7 +323,6 @@ class TranslatorService : AccessibilityService() {
         }
         // 整個螢幕截圖時，座標就是整個螢幕
         val area = if (fromDisplay) Rect(0, 0, bmp.width, bmp.height) else Rect(bounds)
-        val probing = probeDisplay
         busy.set(true)
         val ex = ocrExecutor
         if (ex == null) {
@@ -301,7 +333,7 @@ class TranslatorService : AccessibilityService() {
         try {
             ex.execute {
                 try {
-                    process(bmp, area, fromDisplay, probing)
+                    process(bmp, area, fromDisplay, clean, probing)
                 } catch (t: Throwable) {
                     Log.w(TAG, "process", t)
                 } finally {
@@ -319,16 +351,27 @@ class TranslatorService : AccessibilityService() {
 
     // ---------------------------------------------------------------- 辨識與追蹤（OCR 執行緒）
 
-    private fun process(bmp: Bitmap, area: Rect, fromDisplay: Boolean, probing: Boolean) {
+    private fun process(bmp: Bitmap, area: Rect, fromDisplay: Boolean, clean: Boolean, probing: Boolean) {
         val sig = Signature.of(bmp)
         val black = Signature.isBlack(sig)
 
-        // 單一視窗截圖如果一直是黑的，試一次整個螢幕；整個螢幕有畫面就代表這台手機要用整個螢幕截圖
-        if (probing && fromDisplay) {
+        // 單一視窗截圖如果是黑的，再截一次整個螢幕比對；連續 3 次「視窗黑、螢幕有畫面」才改用相容模式
+        // （避免遊戲淡入淡出的黑畫面造成誤判）
+        if (probing) {
             probeDisplay = false
-            if (!black) useFullDisplay = true else blackCooldown = 15
-        } else if (!fromDisplay && black) {
-            if (blackCooldown > 0) blackCooldown-- else probeDisplay = true
+            if (!black) {
+                probePositives++
+                if (probePositives >= 3) switchToFullDisplay()
+            } else {
+                blackCooldown = 15
+            }
+            return
+        } else if (!fromDisplay) {
+            if (black) {
+                if (blackCooldown > 0) blackCooldown-- else probeDisplay = true
+            } else {
+                probePositives = 0
+            }
         }
         if (black) {
             clearAll()
@@ -338,18 +381,31 @@ class TranslatorService : AccessibilityService() {
         val now = SystemClock.uptimeMillis()
         val prev = lastSig
         val stale = now - lastOcrAt > 2000
-        if (prev != null && !stale && Signature.changedCells(sig, prev) < 2) return
+        val changed = prev == null || Signature.changedCells(sig, prev) >= 2
         lastSig = sig
+        // 相容模式下中文還蓋著時看不到底下的英文：中文框附近有變化（對話框換頁、關閉）就排一次「藏起來確認」
+        if (!clean && prev != null) {
+            val near = displayed.map { d ->
+                val pad = d.box.lineHeight.toInt() * 2
+                Rect(d.box.rect.left - area.left - pad, d.box.rect.top - area.top - pad,
+                    d.box.rect.right - area.left + pad, d.box.rect.bottom - area.top + pad)
+            }
+            if (Signature.changedCellsIn(sig, prev, near, bmp.width, bmp.height) >= 3) forcePeek = true
+        }
+        if (!changed && !stale) return
         lastOcrAt = now
 
         val boxes = detector?.detect(bmp, area) ?: return
-        refresh(boxes)
+        refresh(boxes, keepCovered = !clean)
     }
 
-    private fun refresh(boxesIn: List<TextBox>) {
+    private fun refresh(boxesIn: List<TextBox>, keepCovered: Boolean = false) {
         val tr = translator ?: return
         val boxes = boxesIn.sortedByDescending { it.key.length }
         val shown = ArrayList<Shown>()
+        // 截圖裡中文還蓋著（看不到底下的英文）：已經顯示的翻譯先保留，等下一次確認
+        val kept = if (keepCovered) displayed.filter { d -> boxes.none { TextUtil.overlap(it.rect, d.box.rect) > 0.3f } } else emptyList()
+        shown.addAll(kept)
         for (b in boxes) {
             val prev = displayed.firstOrNull { TextUtil.similar(it.box.key, b.key) && TextUtil.overlap(it.box.rect, b.rect) > 0.3f }
             if (prev != null) {
@@ -365,9 +421,10 @@ class TranslatorService : AccessibilityService() {
             val stable = lastSeen.any { TextUtil.similar(it.key, b.key) && TextUtil.overlap(it.rect, b.rect) > 0.3f }
             if (stable && modelReady && pending.add(b.key)) requestTranslate(b.key)
         }
-        lastSeen = boxesIn
-        wantedKeys = boxesIn.map { it.key }
+        lastSeen = boxesIn + kept.map { it.box }
+        wantedKeys = lastSeen.map { it.key }
         displayed = shown
+        shownCount = shown.size
         pushOverlay(shown)
     }
 
@@ -398,6 +455,7 @@ class TranslatorService : AccessibilityService() {
             ex.execute {
                 if (displayed.isEmpty() && lastSeen.isEmpty()) return@execute
                 displayed = emptyList()
+                shownCount = 0
                 lastSeen = emptyList()
                 wantedKeys = emptyList()
                 lastSig = null
@@ -414,5 +472,7 @@ class TranslatorService : AccessibilityService() {
     companion object {
         private const val TAG = "GameTranslator"
         private const val TICK_MS = 340L
+        private const val PEEK_MS = 1500L
+        private const val MIN_PEEK_GAP_MS = 700L
     }
 }
