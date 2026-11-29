@@ -142,8 +142,12 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "下載中，請稍候", Toast.LENGTH_SHORT).show()
             }
             else -> {
-                ModelStore.start(this, m)
-                Toast.makeText(this, "開始下載 ${m.shortName}", Toast.LENGTH_SHORT).show()
+                try {
+                    ModelStore.start(this, m)
+                    Toast.makeText(this, "開始下載 ${m.shortName}", Toast.LENGTH_SHORT).show()
+                } catch (t: Throwable) {
+                    Toast.makeText(this, "下載失敗：${t.message}", Toast.LENGTH_LONG).show()
+                }
             }
         }
         handler.removeCallbacks(poll)

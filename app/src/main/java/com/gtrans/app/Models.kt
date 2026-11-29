@@ -131,7 +131,13 @@ object ModelStore {
                 .setDestinationUri(Uri.fromFile(m.partFile(ctx, f)))
                 .setAllowedOverMetered(true)
                 .setAllowedOverRoaming(true)
-            Prefs.setDownloadId(ctx, m, i, dm.enqueue(req))
+            val id = try {
+                dm.enqueue(req)
+            } catch (e: SecurityException) {
+                // 萬一系統不允許隱藏通知，就改成顯示通知再下載
+                dm.enqueue(req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE))
+            }
+            Prefs.setDownloadId(ctx, m, i, id)
         }
     }
 
