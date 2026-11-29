@@ -21,6 +21,10 @@ data class TextBox(
     val fg: Int,
     /** 還原後的背景小圖（蓋在英文上的底） */
     val bgTex: android.graphics.Bitmap? = null,
+    /** 英文原本的行距（一行頂端到下一行頂端） */
+    val linePitch: Float = lineHeight * 1.3f,
+    /** 框邊到文字的距離（rect 比文字大一圈） */
+    val inset: Float = 0f,
 )
 
 /** 用 ML Kit 在手機上離線辨識英文。 */
@@ -65,7 +69,9 @@ class TextDetector {
                 bounds.left + (patch.right * sx).toInt(),
                 bounds.top + (patch.bottom * sy).toInt(),
             )
-            out.add(TextBox(key, screen, r.lineHeight * sy, r.lineCount, colors.bg, colors.fg, tex))
+            val pitch = if (r.lineCount > 1) (r.rect.height() - r.lineHeight) / (r.lineCount - 1) else r.lineHeight * 1.3f
+            out.add(TextBox(key, screen, r.lineHeight * sy, r.lineCount, colors.bg, colors.fg, tex,
+                linePitch = pitch * sy, inset = pad * sy))
         }
         return out
     }

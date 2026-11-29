@@ -52,6 +52,8 @@ class TranslatorService : AccessibilityService() {
     private var blackCooldown = 0
     private var probePositives = 0
     @Volatile private var shownCount = 0
+    private var hasMisses = false
+    private var stableKeys: List<String> = emptyList()
     @Volatile private var lastPeekAt = 0L
     @Volatile private var forcePeek = false
     private var windowFailures = 0
@@ -92,12 +94,12 @@ class TranslatorService : AccessibilityService() {
         llmExecutor?.execute {
             // 先讀翻譯記憶：翻過的句子在模型載入完成前就能顯示
             tr.loadMemory()
-            ocrExecutor?.execute { lastSig = null; refresh(lastSeen) }
+            ocrExecutor?.execute { lastSig = null; rerender() }
             try {
                 tr.load(model.file(this).absolutePath)
                 modelReady = true
                 toast("翻譯已啟動（${model.shortName}・${tr.backendName}）")
-                ocrExecutor?.execute { lastSig = null; refresh(lastSeen) }
+                ocrExecutor?.execute { lastSig = null; rerender() }
             } catch (t: Throwable) {
                 Log.e(TAG, "load failed", t)
                 toast("模型載入失敗：${t.message}")
@@ -397,47 +399,83 @@ class TranslatorService : AccessibilityService() {
             }
             if (Signature.changedCellsIn(sig, prev, near, bmp.width, bmp.height) >= 3) forcePeek = true
         }
-        if (!changed && !stale) return
+        // 有段落剛漏認一次：下一張一定重新辨識，盡快確認是真的消失還是漏認
+        if (!changed && !stale && !hasMisses) return
         lastOcrAt = now
 
         val boxes = detector?.detect(bmp, area) ?: return
         refresh(boxes, keepCovered = !clean)
     }
 
-    private fun refresh(boxesIn: List<TextBox>, keepCovered: Boolean = false) {
+    /**
+     * @param ocr true = 新的辨識結果；false = 只是翻譯有進度，用上次的結果重畫（不更新追蹤狀態）
+     */
+    private fun refresh(boxesIn: List<TextBox>, keepCovered: Boolean = false, ocr: Boolean = true) {
         val tr = translator ?: return
         val boxes = boxesIn.sortedByDescending { it.key.length }
         val shown = ArrayList<Shown>()
-        // 截圖裡中文還蓋著（看不到底下的英文）：已經顯示的翻譯先保留，等下一次確認
-        val kept = if (keepCovered) displayed.filter { d -> boxes.none { TextUtil.overlap(it.rect, d.box.rect) > 0.3f } } else emptyList()
-        shown.addAll(kept)
+        val used = BooleanArray(displayed.size)
+        val newStable = ArrayList<String>()
         for (b in boxes) {
-            val prev = displayed.firstOrNull { TextUtil.similar(it.box.key, b.key) && TextUtil.overlap(it.box.rect, b.rect) > 0.3f }
-            // 位置跟著最新畫面，顏色沿用，避免閃爍
-            val box = if (prev != null) b.copy(bg = prev.box.bg, fg = prev.box.fg, bgTex = prev.box.bgTex) else b
+            val pi = displayed.indexOfFirst { TextUtil.similar(it.box.key, b.key) && TextUtil.overlap(it.box.rect, b.rect) > 0.3f }
+            val prev = if (pi >= 0) displayed[pi] else null
+            if (pi >= 0) used[pi] = true
+            // 位置、大小、背景鎖住：沒有明顯移動就沿用第一次的，不跟著每次辨識的小誤差跳動
+            val box = when {
+                prev == null -> b
+                TextUtil.overlap(prev.box.rect, b.rect) > 0.6f -> prev.box
+                else -> b.copy(bg = prev.box.bg, fg = prev.box.fg, bgTex = prev.box.bgTex)
+            }
+            // 已經顯示中、或上一次就看到同一句 = 打字效果跑完了
+            val stable = if (ocr) {
+                prev != null || lastSeen.any { TextUtil.similar(it.key, b.key) && TextUtil.overlap(it.rect, b.rect) > 0.3f }
+            } else {
+                prev != null || stableKeys.any { TextUtil.similar(it, b.key) }
+            }
+            if (stable) newStable.add(b.key)
             val zh = tr.cached(b.key)
             if (zh != null) {
                 shown.add(Shown(box, zh))
                 continue
             }
-            // AI 正在翻這句：先蓋住英文，中文邊翻邊跑出來
+            // AI 正在翻：英文一出現就蓋上去，中文邊翻邊跑出來
+            // （遊戲是整段一次出現，不用等打字效果；萬一英文又變了，舊的會中途停掉換新的）
             val partialKey = partials.keys.firstOrNull { TextUtil.similar(it, b.key) }
             if (partialKey != null) {
                 shown.add(Shown(box, partials[partialKey] ?: "", done = false, estLen = estimateLen(b.key)))
                 continue
             }
             if (prev != null && prev.done) {
-                shown.add(Shown(box, prev.zh))
+                shown.add(prev.copy(box = box, misses = if (ocr) 0 else prev.misses))
                 continue
             }
-            val stable = lastSeen.any { TextUtil.similar(it.key, b.key) && TextUtil.overlap(it.rect, b.rect) > 0.3f }
-            if (stable && modelReady && pending.add(b.key)) requestTranslate(b.key)
+            // 第一次看到就先開始翻（搶時間）；如果英文還在變，會自動丟掉重翻，畫面上不會出現翻錯的字
+            if (modelReady && pending.add(b.key)) requestTranslate(b.key)
         }
-        lastSeen = boxesIn + kept.map { it.box }
-        wantedKeys = lastSeen.map { it.key }
+        // 這次沒辨識到、但同位置也沒有新文字的：先保留一次，避免偶爾漏認就閃
+        val extra = ArrayList<Shown>()
+        for ((i, d) in displayed.withIndex()) {
+            if (used[i]) continue
+            if (boxes.any { TextUtil.overlap(it.rect, d.box.rect) > 0.3f }) continue
+            if (keepCovered || !ocr) extra.add(d)
+            else if (d.misses < 1) extra.add(d.copy(misses = d.misses + 1))
+        }
+        shown.addAll(extra)
+        if (ocr) {
+            hasMisses = extra.any { it.misses > 0 }
+            lastSeen = boxesIn + extra.map { it.box }
+            wantedKeys = lastSeen.map { it.key }
+            stableKeys = newStable
+        }
         displayed = shown
         shownCount = shown.size
         pushOverlay(shown)
+    }
+
+    /** 用上次的辨識結果重畫（翻譯有進度、翻好了、記憶讀進來時）。 */
+    private fun rerender() {
+        val boxes = lastSeen.filter { b -> displayed.none { it.misses > 0 && it.box === b } }
+        refresh(boxes, ocr = false)
     }
 
     private fun requestTranslate(key: String) {
@@ -445,21 +483,21 @@ class TranslatorService : AccessibilityService() {
         try {
             ex.execute {
                 try {
+                    val wanted = { wantedKeys.any { TextUtil.similar(it, key) } }
                     // 排隊期間英文已經換掉了就不用翻
-                    if (wantedKeys.none { TextUtil.similar(it, key) }) return@execute
+                    if (!wanted()) return@execute
                     val tr = translator ?: return@execute
                     partials[key] = ""
-                    ocrExecutor?.execute { refresh(lastSeen) }
-                    tr.translate(key, Prefs.glossary(this)) { partial ->
+                    tr.translate(key, Prefs.glossary(this), wanted) { partial ->
                         partials[key] = partial
-                        ocrExecutor?.execute { refresh(lastSeen) }
+                        ocrExecutor?.execute { rerender() }
                     }
                 } catch (t: Throwable) {
                     Log.w(TAG, "translate", t)
                 } finally {
                     partials.remove(key)
                     pending.remove(key)
-                    runCatching { ocrExecutor?.execute { refresh(lastSeen) } }
+                    runCatching { ocrExecutor?.execute { rerender() } }
                 }
             }
         } catch (t: Throwable) {

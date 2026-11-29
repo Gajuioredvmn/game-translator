@@ -144,9 +144,15 @@ class Translator(private val ctx: Context) {
     /**
      * 翻譯並記住。onPartial 會在 AI 邊產生時收到目前為止的中文（像打字機一樣）。
      */
-    fun translate(src: String, glossary: Map<String, String>, onPartial: ((String) -> Unit)? = null): String {
+    /** isWanted 回傳 false（英文已經換掉）就中途停止，回傳 null，不記住。 */
+    fun translate(
+        src: String,
+        glossary: Map<String, String>,
+        isWanted: () -> Boolean = { true },
+        onPartial: ((String) -> Unit)? = null,
+    ): String? {
         cached(src)?.let { return it }
-        val zh = translateRaw(src, glossary, onPartial)
+        val zh = translateRaw(src, glossary, onPartial, isWanted) ?: return null
         remember(src, zh)
         if (src.length >= 15) {
             history.addLast(src to zh)
@@ -155,7 +161,12 @@ class Translator(private val ctx: Context) {
         return zh
     }
 
-    private fun translateRaw(src: String, glossary: Map<String, String>, onPartial: ((String) -> Unit)? = null): String {
+    private fun translateRaw(
+        src: String,
+        glossary: Map<String, String>,
+        onPartial: ((String) -> Unit)? = null,
+        isWanted: () -> Boolean = { true },
+    ): String? {
         val e = engine ?: throw IllegalStateException("模型還沒載入")
         val userText = userMessage(src, glossary)
         val acc = StringBuilder()
@@ -183,9 +194,18 @@ class Translator(private val ctx: Context) {
                     done.countDown()
                 }
             }, maxOutputToken = 320, thinkingConfig = ThinkingConfig(enableThinking = false))
-            if (!done.await(40, TimeUnit.SECONDS)) {
-                runCatching { conv.cancelProcess() }
+            val start = android.os.SystemClock.uptimeMillis()
+            var cancelled = false
+            while (!done.await(40, TimeUnit.MILLISECONDS)) {
+                val timeout = android.os.SystemClock.uptimeMillis() - start > 40_000
+                if (timeout || !isWanted()) {
+                    cancelled = true
+                    runCatching { conv.cancelProcess() }
+                    done.await(3, TimeUnit.SECONDS)
+                    break
+                }
             }
+            if (cancelled) return null
         }
         error?.let { if (acc.isEmpty()) throw it }
         return clean(synchronized(acc) { acc.toString() }, src)
