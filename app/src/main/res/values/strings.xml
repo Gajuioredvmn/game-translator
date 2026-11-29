@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">遊戲即時翻譯</string>
+    <string name="a11y_label">遊戲即時翻譯</string>
+    <string name="a11y_desc">開啟後會讀取目前遊戲畫面上的英文，用手機內建的離線 AI 翻成繁體中文，並直接蓋在原本的英文上。畫面內容只在手機上處理，不會上傳。</string>
+</resources>
