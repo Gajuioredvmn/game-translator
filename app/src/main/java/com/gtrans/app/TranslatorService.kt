@@ -53,6 +53,9 @@ class TranslatorService : AccessibilityService() {
     private var probePositives = 0
     @Volatile private var shownCount = 0
     private var hasMisses = false
+    /** 截圖間隔：從快開始，被系統擋了才放慢 */
+    @Volatile private var tickMs = 120L
+    private var okShots = 0
     private var stableKeys: List<String> = emptyList()
     @Volatile private var lastPeekAt = 0L
     @Volatile private var forcePeek = false
@@ -295,7 +298,11 @@ class TranslatorService : AccessibilityService() {
 
     private fun handleFailure(code: Int) {
         when (code) {
-            ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> scheduleNext(150)
+            ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> {
+                // 截太快被系統擋：放慢一點
+                tickMs = (tickMs + 40).coerceAtMost(MAX_TICK_MS)
+                scheduleNext(tickMs)
+            }
             ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> {
                 if (!secureNotified) {
                     secureNotified = true
@@ -330,30 +337,42 @@ class TranslatorService : AccessibilityService() {
         }
         // 整個螢幕截圖時，座標就是整個螢幕
         val area = if (fromDisplay) Rect(0, 0, bmp.width, bmp.height) else Rect(bounds)
+        // 縮小到寬 1600 再辨識：遊戲字夠大，準確度不變，辨識快很多（座標會自動換算回螢幕）
+        val work = downscale(bmp)
+        if (work !== bmp) bmp.recycle()
         busy.set(true)
         val ex = ocrExecutor
         if (ex == null) {
-            bmp.recycle()
+            work.recycle()
             busy.set(false)
             return
         }
         try {
             ex.execute {
                 try {
-                    process(bmp, area, fromDisplay, clean, probing)
+                    process(work, area, fromDisplay, clean, probing)
                 } catch (t: Throwable) {
                     Log.w(TAG, "process", t)
                 } finally {
-                    bmp.recycle()
+                    work.recycle()
                     busy.set(false)
                 }
             }
         } catch (t: Throwable) {
-            bmp.recycle()
+            work.recycle()
             busy.set(false)
             return
         }
-        scheduleNext(TICK_MS)
+        // 成功：維持目前速度，偶爾試著再快一點
+        okShots++
+        if (okShots % 15 == 0) tickMs = (tickMs - 20).coerceAtLeast(MIN_TICK_MS)
+        scheduleNext(tickMs)
+    }
+
+    private fun downscale(b: Bitmap): Bitmap {
+        if (b.width <= MAX_OCR_WIDTH) return b
+        val h = (b.height.toLong() * MAX_OCR_WIDTH / b.width).toInt()
+        return Bitmap.createScaledBitmap(b, MAX_OCR_WIDTH, h, true)
     }
 
     // ---------------------------------------------------------------- 辨識與追蹤（OCR 執行緒）
@@ -531,7 +550,9 @@ class TranslatorService : AccessibilityService() {
 
     companion object {
         private const val TAG = "GameTranslator"
-        private const val TICK_MS = 340L
+        private const val MIN_TICK_MS = 100L
+        private const val MAX_TICK_MS = 400L
+        private const val MAX_OCR_WIDTH = 1600
         private const val PEEK_MS = 1500L
         private const val MIN_PEEK_GAP_MS = 700L
     }
