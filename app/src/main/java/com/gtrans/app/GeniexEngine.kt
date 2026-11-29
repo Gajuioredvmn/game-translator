@@ -52,23 +52,41 @@ object GeniexStore {
         scope.launch {
             try {
                 ensureSdk(app)
-                ModelManagerWrapper.pullFlow(
-                    ModelPullInput(
-                        model_name = name,
-                        precision = m.geniexQuant,
-                        hub = if (m.geniexChipset != null) HubSource.AUTO else HubSource.HUGGINGFACE,
-                        chipset = m.geniexChipset,
-                    )
-                ).collect { e ->
-                    when (e) {
-                        is ModelManagerWrapper.PullEvent.Progress -> {
-                            val total = e.files.sumOf { if (it.total_bytes > 0) it.total_bytes else 0L }
-                            val done = e.files.sumOf { it.downloaded_bytes }
-                            percent = if (total > 0) ((done * 100) / total).toInt() else 0
+                // 高通伺服器上 Snapdragon 8 Elite 的名稱是 SM8750-AC（不是 SM8750），依序嘗試
+                val chipsets: List<String?> = if (m.geniexChipset == null) listOf(null)
+                else listOf("SM8750-AC", m.geniexChipset, "SM8750-AB")
+                for (cs in chipsets) {
+                    var chipsetMissing = false
+                    failed = null
+                    try {
+                    ModelManagerWrapper.pullFlow(
+                        ModelPullInput(
+                            model_name = name,
+                            precision = m.geniexQuant,
+                            hub = if (cs != null) HubSource.AUTO else HubSource.HUGGINGFACE,
+                            chipset = cs,
+                        )
+                    ).collect { e ->
+                        when (e) {
+                            is ModelManagerWrapper.PullEvent.Progress -> {
+                                val total = e.files.sumOf { if (it.total_bytes > 0) it.total_bytes else 0L }
+                                val done = e.files.sumOf { it.downloaded_bytes }
+                                percent = if (total > 0) ((done * 100) / total).toInt() else 0
+                            }
+                            is ModelManagerWrapper.PullEvent.Completed -> Prefs.setGeniexReady(app, m, true)
+                            is ModelManagerWrapper.PullEvent.Error -> {
+                                failed = "${e.message}（晶片名稱 $cs）"
+                                if (e.code == CHIPSET_UNAVAILABLE) chipsetMissing = true
+                            }
                         }
-                        is ModelManagerWrapper.PullEvent.Completed -> Prefs.setGeniexReady(app, m, true)
-                        is ModelManagerWrapper.PullEvent.Error -> failed = e.message
                     }
+                    } catch (t: Throwable) {
+                        // 錯誤也可能用例外丟出來：晶片名稱不對就換下一個，其他錯誤照常回報
+                        failed = "${t.message}（晶片名稱 $cs）"
+                        if (t.message?.contains(CHIPSET_UNAVAILABLE.toString()) != true) throw t
+                        chipsetMissing = true
+                    }
+                    if (!chipsetMissing) break
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "pull", t)
@@ -80,6 +98,8 @@ object GeniexStore {
     }
 
     private const val TAG = "GeniexStore"
+    /** 高通伺服器上沒有這個晶片名稱的模型 */
+    private const val CHIPSET_UNAVAILABLE = -100015
 }
 
 /**
