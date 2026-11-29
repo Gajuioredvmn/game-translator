@@ -21,11 +21,20 @@ android {
         }
     }
 
+    // 固定的簽名金鑰：每次更新都能直接覆蓋安裝，不用先解除安裝（模型才不會被刪掉）
+    signingConfigs {
+        create("fixed") {
+            storeFile = file("release.keystore")
+            storePassword = "gametrans"
+            keyAlias = "gametrans"
+            keyPassword = "gametrans"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            // 用 debug 金鑰簽名，下載後可以直接安裝
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("fixed")
         }
     }
 
