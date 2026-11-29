@@ -8,10 +8,15 @@ import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.Message
+import com.google.ai.edge.litertlm.MessageCallback
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.SpeculativeDecodingConfig
 import com.google.ai.edge.litertlm.SpeculativeDecodingMode
 import com.google.ai.edge.litertlm.ThinkingConfig
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** 手機離線 AI 翻譯（LiteRT-LM + Gemma 4）。只能在同一條背景執行緒呼叫 load/translate/close。 */
 class Translator(private val ctx: Context) {
@@ -20,12 +25,62 @@ class Translator(private val ctx: Context) {
     var backendName: String = ""
         private set
 
+    // 翻譯記憶：存在手機裡，關掉服務、重開機都還在
     private val cacheLock = Any()
-    private val cache = object : LinkedHashMap<String, String>(256, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 1000
-    }
+    private val cache = LinkedHashMap<String, String>(1024)
+    private val looseCache = HashMap<String, String>(1024)
     private val recentKeys = ArrayDeque<String>()
+    private val memoryFile = File(ctx.filesDir, "translation_memory.tsv")
+    private var loadedEpoch = -1
+
     private val history = ArrayDeque<Pair<String, String>>()
+
+    /** 讀入翻譯記憶（不需要模型，服務一開就能用）。 */
+    fun loadMemory() = synchronized(cacheLock) {
+        cache.clear(); looseCache.clear(); recentKeys.clear()
+        loadedEpoch = Prefs.memoryEpoch(ctx)
+        if (!memoryFile.exists()) return@synchronized
+        try {
+            val lines = memoryFile.readLines()
+            for (line in lines) {
+                val tab = line.indexOf('\t')
+                if (tab <= 0) continue
+                val k = unescape(line.substring(0, tab))
+                val v = unescape(line.substring(tab + 1))
+                cache[k] = v
+                putLoose(k, v)
+            }
+            // 太大就只留最近的 20000 句
+            if (cache.size > MAX_MEMORY) {
+                val keep = cache.entries.toList().takeLast(MAX_MEMORY)
+                cache.clear(); looseCache.clear()
+                for ((k, v) in keep) { cache[k] = v; putLoose(k, v) }
+                memoryFile.writeText(keep.joinToString("") { escape(it.key) + "\t" + escape(it.value) + "\n" })
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "loadMemory", t)
+        }
+    }
+
+    private fun remember(src: String, zh: String) = synchronized(cacheLock) {
+        cache[src] = zh
+        putLoose(src, zh)
+        recentKeys.addFirst(src)
+        while (recentKeys.size > 80) recentKeys.removeLast()
+        try {
+            memoryFile.appendText(escape(src) + "\t" + escape(zh) + "\n")
+        } catch (t: Throwable) {
+            Log.w(TAG, "remember", t)
+        }
+    }
+
+    private fun checkEpoch() {
+        // App 裡按了「清除翻譯記憶」
+        if (Prefs.memoryEpoch(ctx) != loadedEpoch) {
+            cache.clear(); looseCache.clear(); recentKeys.clear()
+            loadedEpoch = Prefs.memoryEpoch(ctx)
+        }
+    }
 
     fun load(modelPath: String) {
         val cacheDir = ctx.cacheDir.path
@@ -67,23 +122,24 @@ class Translator(private val ctx: Context) {
         engine = null
     }
 
-    /** 查快取（容許 OCR 小誤差）。任何執行緒都可以呼叫。 */
+    /** 查翻譯記憶（容許 OCR 小誤差）。任何執行緒都可以呼叫。 */
     fun cached(key: String): String? = synchronized(cacheLock) {
+        checkEpoch()
         cache[key]?.let { return it }
+        loose(key).takeIf { it.length >= 4 }?.let { lk -> looseCache[lk]?.let { return it } }
         for (k in recentKeys) {
             if (TextUtil.similar(k, key)) return cache[k]
         }
         null
     }
 
-    fun translate(src: String, glossary: Map<String, String>): String {
+    /**
+     * 翻譯並記住。onPartial 會在 AI 邊產生時收到目前為止的中文（像打字機一樣）。
+     */
+    fun translate(src: String, glossary: Map<String, String>, onPartial: ((String) -> Unit)? = null): String {
         cached(src)?.let { return it }
-        val zh = translateRaw(src, glossary)
-        synchronized(cacheLock) {
-            cache[src] = zh
-            recentKeys.addFirst(src)
-            while (recentKeys.size > 60) recentKeys.removeLast()
-        }
+        val zh = translateRaw(src, glossary, onPartial)
+        remember(src, zh)
         if (src.length >= 15) {
             history.addLast(src to zh)
             while (history.size > 4) history.removeFirst()
@@ -91,7 +147,7 @@ class Translator(private val ctx: Context) {
         return zh
     }
 
-    private fun translateRaw(src: String, glossary: Map<String, String>): String {
+    private fun translateRaw(src: String, glossary: Map<String, String>, onPartial: ((String) -> Unit)? = null): String {
         val e = engine ?: throw IllegalStateException("模型還沒載入")
         val config = ConversationConfig(
             systemInstruction = Contents.of(systemPrompt(src, glossary)),
@@ -99,10 +155,42 @@ class Translator(private val ctx: Context) {
             maxOutputToken = 320,
             thinkingConfig = ThinkingConfig(enableThinking = false),
         )
-        val raw = e.createConversation(config).use { conv ->
-            conv.sendMessage(src).toString()
+        val acc = StringBuilder()
+        var error: Throwable? = null
+        val done = CountDownLatch(1)
+        var lastPush = 0L
+        e.createConversation(config).use { conv ->
+            conv.sendMessageAsync(src, object : MessageCallback {
+                override fun onMessage(message: Message) {
+                    synchronized(acc) { acc.append(message.toString()) }
+                    val now = android.os.SystemClock.uptimeMillis()
+                    if (onPartial != null && now - lastPush > 60) {
+                        lastPush = now
+                        val partial = synchronized(acc) { acc.toString() }
+                        runCatching { onPartial(cleanPartial(partial)) }
+                    }
+                }
+
+                override fun onDone() = done.countDown()
+
+                override fun onError(throwable: Throwable) {
+                    error = throwable
+                    done.countDown()
+                }
+            })
+            if (!done.await(40, TimeUnit.SECONDS)) {
+                runCatching { conv.cancelProcess() }
+            }
         }
-        return clean(raw, src)
+        error?.let { if (acc.isEmpty()) throw it }
+        return clean(synchronized(acc) { acc.toString() }, src)
+    }
+
+    private fun cleanPartial(s: String): String {
+        var t = s.trimStart()
+        for (prefix in PREFIXES) if (t.startsWith(prefix)) t = t.removePrefix(prefix).trimStart()
+        if (t.startsWith("「") || t.startsWith("\"") || t.startsWith("“")) t = t.substring(1)
+        return toTaiwan(t)
     }
 
     private fun systemPrompt(src: String, glossary: Map<String, String>): String {
@@ -136,7 +224,7 @@ class Translator(private val ctx: Context) {
 
     private fun clean(raw: String, src: String): String {
         var s = raw.trim()
-        for (prefix in listOf("翻譯：", "翻譯:", "譯文：", "譯文:", "中文：", "中文:")) {
+        for (prefix in PREFIXES) {
             if (s.startsWith(prefix)) s = s.removePrefix(prefix).trim()
         }
         s = s.lines().filterNot { val t = it.trim(); t.startsWith("註") || t.startsWith("注：") || t.startsWith("Note") }
@@ -157,7 +245,38 @@ class Translator(private val ctx: Context) {
         s
     }
 
+    private fun escape(s: String) = s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n")
+
+    private fun unescape(s: String): String {
+        val sb = StringBuilder(s.length)
+        var i = 0
+        while (i < s.length) {
+            val c = s[i]
+            if (c == '\\' && i + 1 < s.length) {
+                when (s[i + 1]) {
+                    't' -> sb.append('\t')
+                    'n' -> sb.append('\n')
+                    else -> sb.append(s[i + 1])
+                }
+                i += 2
+            } else {
+                sb.append(c); i++
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun putLoose(k: String, v: String) {
+        val lk = loose(k)
+        if (lk.length >= 4) looseCache[lk] = v
+    }
+
+    /** 寬鬆比對用：只留英文字母和數字（OCR 常把標點、空白認錯）。 */
+    private fun loose(s: String) = s.lowercase().filter { it in 'a'..'z' || it in '0'..'9' }
+
     companion object {
         private const val TAG = "Translator"
+        private const val MAX_MEMORY = 20000
+        private val PREFIXES = listOf("翻譯：", "翻譯:", "譯文：", "譯文:", "中文：", "中文:")
     }
 }

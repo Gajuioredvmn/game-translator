@@ -104,9 +104,17 @@ class MainActivity : Activity() {
             Toast.makeText(this, "已儲存，下一句翻譯就會套用", Toast.LENGTH_SHORT).show()
         })
 
+        // 4. 翻譯記憶
+        root.addView(header("翻譯記憶"))
+        root.addView(note("翻過的句子會記在手機裡，下次出現立刻顯示中文（重開也還在）。改了固定譯名、或覺得某些句子翻錯了，可以清掉重翻。"))
+        root.addView(button("清除翻譯記憶") {
+            Prefs.clearMemory(this)
+            Toast.makeText(this, "已清除，之後的句子會重新翻譯", Toast.LENGTH_SHORT).show()
+        })
+
         root.addView(header("說明"))
         root.addView(note(
-            "・對話文字跑完後約 1–3 秒出現中文（手機上的 AI 正在翻）。同一句第二次出現會立刻顯示。\n" +
+            "・新句子會先蓋住英文，中文大約半秒開始一個字一個字跑出來；翻過的句子會立刻顯示。\n" +
                 "・換模型或改設定後，把翻譯關掉再打開才會套用。\n" +
                 "・少數遊戲禁止截圖，這種遊戲沒辦法翻譯。\n" +
                 "・翻譯時手機會比較耗電、發熱，屬正常現象。"

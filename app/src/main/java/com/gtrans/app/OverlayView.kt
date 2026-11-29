@@ -14,7 +14,14 @@ import java.util.Locale
 import kotlin.math.max
 
 /** 一段已翻好的文字。 */
-data class Shown(val box: TextBox, val zh: String)
+data class Shown(
+    val box: TextBox,
+    val zh: String,
+    /** false = AI 還在翻（中文一個字一個字跑出來） */
+    val done: Boolean = true,
+    /** 還在翻的時候，用預估的中文字數決定字級，字才不會越跑越小 */
+    val estLen: Int = 0,
+)
 
 /** 全螢幕透明圖層：把中文畫在原本英文的位置上，觸控會直接穿透給遊戲。 */
 class OverlayView(ctx: Context) : View(ctx) {
@@ -54,21 +61,24 @@ class OverlayView(ctx: Context) : View(ctx) {
         var size = (box.lineHeight * 0.9f).coerceIn(12f, 140f)
         val minSize = max(11f, box.lineHeight * 0.5f)
         val align = if (box.lineCount == 1) Layout.Alignment.ALIGN_CENTER else Layout.Alignment.ALIGN_NORMAL
+        val sizing = if (!s.done && s.zh.length < s.estLen) s.zh + "國".repeat(s.estLen - s.zh.length) else s.zh
         p.textSize = size
-        var layout = make(s.zh, p, availW, align)
+        var layout = make(sizing, p, availW, align)
         while (layout.height > availH && size > minSize) {
             size -= 1f
             p.textSize = size
-            layout = make(s.zh, p, availW, align)
+            layout = make(sizing, p, availW, align)
         }
+        val fitHeight = layout.height
         // 跟遊戲原本的字一樣加一點陰影，任何底色上都看得清楚
         val fgLight = (Color.red(box.fg) * 3 + Color.green(box.fg) * 6 + Color.blue(box.fg)) / 10 > 128
         p.setShadowLayer(max(1.5f, size * 0.08f), size * 0.05f, size * 0.05f,
             if (fgLight) Color.argb(200, 0, 0, 0) else Color.argb(160, 255, 255, 255))
         layout = make(s.zh, p, availW, align)
         // 真的放不下就把底框往下延伸，不讓字超出底色
-        if (layout.height > availH) rect.bottom = rect.top + layout.height + 2 * pad
-        val offsetY = if (box.lineCount == 1) max(0f, (availH - layout.height) / 2f) else 0f
+        val h = max(fitHeight, layout.height)
+        if (h > availH) rect.bottom = rect.top + h + 2 * pad
+        val offsetY = if (box.lineCount == 1) max(0f, (availH - h) / 2f) else 0f
         return Item(rect, box.bg, layout, pad, offsetY)
     }
 

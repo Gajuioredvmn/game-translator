@@ -64,6 +64,13 @@ object Prefs {
         return out
     }
 
+    /** 每按一次「清除翻譯記憶」就加一，服務看到數字變了就清掉記憶。 */
+    fun memoryEpoch(ctx: Context): Int = sp(ctx).getInt("memory_epoch", 0)
+    fun clearMemory(ctx: Context) {
+        java.io.File(ctx.filesDir, "translation_memory.tsv").delete()
+        sp(ctx).edit().putInt("memory_epoch", memoryEpoch(ctx) + 1).apply()
+    }
+
     fun downloadId(ctx: Context, m: ModelChoice): Long = sp(ctx).getLong("dl_${m.id}", -1L)
     fun setDownloadId(ctx: Context, m: ModelChoice, id: Long) = sp(ctx).edit().putLong("dl_${m.id}", id).apply()
 }

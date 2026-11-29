@@ -17,6 +17,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -64,6 +65,7 @@ class TranslatorService : AccessibilityService() {
 
     @Volatile private var wantedKeys: List<String> = emptyList()
     private val pending: MutableSet<String> = Collections.synchronizedSet(HashSet())
+    private val partials = ConcurrentHashMap<String, String>()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -88,6 +90,9 @@ class TranslatorService : AccessibilityService() {
 
         toast("正在載入翻譯模型（${model.shortName}），第一次約需 10–30 秒…")
         llmExecutor?.execute {
+            // 先讀翻譯記憶：翻過的句子在模型載入完成前就能顯示
+            tr.loadMemory()
+            ocrExecutor?.execute { lastSig = null; refresh(lastSeen) }
             try {
                 tr.load(model.file(this).absolutePath)
                 modelReady = true
@@ -408,14 +413,21 @@ class TranslatorService : AccessibilityService() {
         shown.addAll(kept)
         for (b in boxes) {
             val prev = displayed.firstOrNull { TextUtil.similar(it.box.key, b.key) && TextUtil.overlap(it.box.rect, b.rect) > 0.3f }
-            if (prev != null) {
-                // 位置跟著最新畫面，顏色沿用，避免閃爍
-                shown.add(Shown(b.copy(bg = prev.box.bg, fg = prev.box.fg), prev.zh))
-                continue
-            }
+            // 位置跟著最新畫面，顏色沿用，避免閃爍
+            val box = if (prev != null) b.copy(bg = prev.box.bg, fg = prev.box.fg) else b
             val zh = tr.cached(b.key)
             if (zh != null) {
-                shown.add(Shown(b, zh))
+                shown.add(Shown(box, zh))
+                continue
+            }
+            // AI 正在翻這句：先蓋住英文，中文邊翻邊跑出來
+            val partialKey = partials.keys.firstOrNull { TextUtil.similar(it, b.key) }
+            if (partialKey != null) {
+                shown.add(Shown(box, partials[partialKey] ?: "", done = false, estLen = estimateLen(b.key)))
+                continue
+            }
+            if (prev != null && prev.done) {
+                shown.add(Shown(box, prev.zh))
                 continue
             }
             val stable = lastSeen.any { TextUtil.similar(it.key, b.key) && TextUtil.overlap(it.rect, b.rect) > 0.3f }
@@ -436,18 +448,27 @@ class TranslatorService : AccessibilityService() {
                     // 排隊期間英文已經換掉了就不用翻
                     if (wantedKeys.none { TextUtil.similar(it, key) }) return@execute
                     val tr = translator ?: return@execute
-                    tr.translate(key, Prefs.glossary(this))
+                    partials[key] = ""
                     ocrExecutor?.execute { refresh(lastSeen) }
+                    tr.translate(key, Prefs.glossary(this)) { partial ->
+                        partials[key] = partial
+                        ocrExecutor?.execute { refresh(lastSeen) }
+                    }
                 } catch (t: Throwable) {
                     Log.w(TAG, "translate", t)
                 } finally {
+                    partials.remove(key)
                     pending.remove(key)
+                    runCatching { ocrExecutor?.execute { refresh(lastSeen) } }
                 }
             }
         } catch (t: Throwable) {
             pending.remove(key)
         }
     }
+
+    /** 預估中文大約幾個字（英文字元數的 0.4 倍）。 */
+    private fun estimateLen(en: String): Int = maxOf(2, (en.length * 0.4f).toInt())
 
     private fun clearAll() {
         val ex = ocrExecutor ?: return
