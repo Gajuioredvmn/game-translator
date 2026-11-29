@@ -5,6 +5,7 @@ import android.util.Log
 import com.github.houbb.opencc4j.util.ZhTwConverterUtil
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
@@ -22,6 +23,8 @@ import java.util.concurrent.TimeUnit
 class Translator(private val ctx: Context) {
 
     private var engine: Engine? = null
+    /** 已經讀完翻譯規則的對話；每句翻譯都從它複製一份，不用每句重讀規則 */
+    private var base: Conversation? = null
     var backendName: String = ""
         private set
 
@@ -104,6 +107,9 @@ class Translator(private val ctx: Context) {
                 e.initialize()
                 engine = e
                 backendName = name
+                base = runCatching { e.createConversation(baseConfig(prefill = true)) }
+                    .onFailure { Log.w(TAG, "prefill base failed", it) }
+                    .getOrNull()
                 // 先暖機一次，第一句真正的翻譯才不會特別慢
                 runCatching { translateRaw("Hello.", emptyMap()) }
                 return
@@ -118,6 +124,8 @@ class Translator(private val ctx: Context) {
     }
 
     fun close() {
+        runCatching { base?.close() }
+        base = null
         runCatching { engine?.close() }
         engine = null
     }
@@ -149,18 +157,15 @@ class Translator(private val ctx: Context) {
 
     private fun translateRaw(src: String, glossary: Map<String, String>, onPartial: ((String) -> Unit)? = null): String {
         val e = engine ?: throw IllegalStateException("模型還沒載入")
-        val config = ConversationConfig(
-            systemInstruction = Contents.of(systemPrompt(src, glossary)),
-            samplerConfig = SamplerConfig(topK = 1, topP = 1.0, temperature = 1.0),
-            maxOutputToken = 320,
-            thinkingConfig = ThinkingConfig(enableThinking = false),
-        )
+        val userText = userMessage(src, glossary)
         val acc = StringBuilder()
         var error: Throwable? = null
         val done = CountDownLatch(1)
         var lastPush = 0L
-        e.createConversation(config).use { conv ->
-            conv.sendMessageAsync(src, object : MessageCallback {
+        val conv = base?.let { b -> runCatching { b.clone() }.getOrNull() }
+            ?: e.createConversation(baseConfig(prefill = false))
+        conv.use { conv ->
+            conv.sendMessageAsync(userText, object : MessageCallback {
                 override fun onMessage(message: Message) {
                     synchronized(acc) { acc.append(message.toString()) }
                     val now = android.os.SystemClock.uptimeMillis()
@@ -177,7 +182,7 @@ class Translator(private val ctx: Context) {
                     error = throwable
                     done.countDown()
                 }
-            })
+            }, maxOutputToken = 320, thinkingConfig = ThinkingConfig(enableThinking = false))
             if (!done.await(40, TimeUnit.SECONDS)) {
                 runCatching { conv.cancelProcess() }
             }
@@ -193,32 +198,28 @@ class Translator(private val ctx: Context) {
         return toTaiwan(t)
     }
 
-    private fun systemPrompt(src: String, glossary: Map<String, String>): String {
+    private fun baseConfig(prefill: Boolean) = ConversationConfig(
+        systemInstruction = Contents.of(SYSTEM_PROMPT),
+        samplerConfig = SamplerConfig(topK = 1, topP = 1.0, temperature = 1.0),
+        maxOutputToken = 320,
+        thinkingConfig = ThinkingConfig(enableThinking = false),
+        prefillPrefaceOnInit = prefill,
+    )
+
+    /** 每句會變的部分（固定譯名、前文）放在這裡，規則本身已經預先讀好。 */
+    private fun userMessage(src: String, glossary: Map<String, String>): String {
         val sb = StringBuilder()
-        sb.append(
-            """
-            You are a professional video game localizer translating an English RPG into Traditional Chinese for players in Taiwan (繁體中文，台灣用語).
-            Translate the English text the user sends.
-            Rules:
-            1. Output ONLY the Chinese translation. No explanations, no notes, no quotation marks that are not in the original, no English.
-            2. The text was read from the game screen by OCR. It may contain small recognition mistakes or broken line breaks; silently infer what the game actually says.
-            3. Write natural, fluent spoken Chinese that fits the speaker's personality and the mood of the scene, like an official Taiwanese localization. Do not translate word by word.
-            4. Use Taiwanese vocabulary (例如：資訊、影片、軟體、品質、網路), never Simplified Chinese characters.
-            5. Keep numbers, button names (A, B, X, Y, L, R), and symbols unchanged.
-            6. Translate menu and UI words briefly, the way a Chinese game menu would label them.
-            7. Transliterate character and place names in the common Taiwanese style and keep them consistent.
-            """.trimIndent()
-        )
         val lower = src.lowercase()
         val hits = glossary.filterKeys { lower.contains(it.lowercase()) }
         if (hits.isNotEmpty()) {
-            sb.append("\nAlways use these fixed translations:\n")
-            for ((en, zh) in hits) sb.append("- ").append(en).append(" = ").append(zh).append('\n')
+            sb.append("Fixed translations:\n")
+            for ((en, zh) in hits) sb.append(en).append(" = ").append(zh).append('\n')
         }
         if (history.isNotEmpty()) {
-            sb.append("\nRecent dialogue already translated (for context only, do not repeat it):\n")
+            sb.append("Previous lines (context only):\n")
             for ((en, zh) in history) sb.append(en).append(" → ").append(zh).append('\n')
         }
+        sb.append("Translate:\n").append(src)
         return sb.toString()
     }
 
@@ -276,6 +277,18 @@ class Translator(private val ctx: Context) {
 
     companion object {
         private const val TAG = "Translator"
+        private val SYSTEM_PROMPT = """
+            You are a professional video game localizer translating an English RPG into Traditional Chinese for players in Taiwan (繁體中文，台灣用語).
+            The user message may list fixed translations and previous lines for context; translate ONLY the text after "Translate:".
+            Rules:
+            1. Output ONLY the Chinese translation. No explanations, no notes, no quotation marks that are not in the original, no English.
+            2. The text was read from the game screen by OCR. It may contain small recognition mistakes or broken line breaks; silently infer what the game actually says.
+            3. Write natural, fluent spoken Chinese that fits the speaker's personality and the mood of the scene, like an official Taiwanese localization. Do not translate word by word.
+            4. Use Taiwanese vocabulary, never Simplified Chinese characters.
+            5. Keep numbers, button names (A, B, X, Y, L, R), and symbols unchanged.
+            6. Translate menu and UI words briefly, the way a Chinese game menu would label them.
+            7. Always use the fixed translations when given. Transliterate other names in the common Taiwanese style.
+        """.trimIndent()
         private const val MAX_MEMORY = 20000
         private val PREFIXES = listOf("翻譯：", "翻譯:", "譯文：", "譯文:", "中文：", "中文:")
     }
