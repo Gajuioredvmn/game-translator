@@ -99,7 +99,7 @@ class TranslatorService : AccessibilityService() {
             tr.loadMemory()
             ocrExecutor?.execute { lastSig = null; rerender() }
             try {
-                tr.load(model.file(this).absolutePath)
+                tr.load(model)
                 modelReady = true
                 toast("翻譯已啟動（${model.shortName}・${tr.backendName}）")
                 ocrExecutor?.execute { lastSig = null; rerender() }

@@ -5,38 +5,58 @@ import android.content.Context
 import android.net.Uri
 import java.io.File
 
+/** 一個要下載的檔案。 */
+class ModelFile(val name: String, val url: String)
+
 /** 可以用的離線翻譯模型。 */
 enum class ModelChoice(
     val id: String,
     val label: String,
     val shortName: String,
-    val fileName: String,
-    val url: String,
+    val files: List<ModelFile>,
+    /** true = 傳統翻譯模型（OpusMT），false = AI 大語言模型 */
+    val isMt: Boolean = false,
+    /** 主檔至少要這麼大才算下載完整 */
+    val minBytes: Long = 100_000_000L,
 ) {
     E4B(
         id = "e4b",
         label = "Gemma 4 E4B（翻譯品質較好，約 3.7 GB）",
         shortName = "Gemma 4 E4B",
-        fileName = "gemma-4-E4B-it.litertlm",
-        url = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm",
+        files = listOf(ModelFile("gemma-4-E4B-it.litertlm",
+            "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm")),
     ),
     E2B(
         id = "e2b",
         label = "Gemma 4 E2B（速度較快，約 2.6 GB）",
         shortName = "Gemma 4 E2B",
-        fileName = "gemma-4-E2B-it.litertlm",
-        url = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm",
+        files = listOf(ModelFile("gemma-4-E2B-it.litertlm",
+            "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm")),
     ),
     LFM(
         id = "lfm",
         label = "LFM2.5 1.2B（實驗：最小，中文能力未驗證，約 1.3 GB）",
         shortName = "LFM2.5 1.2B",
-        fileName = "LFM2.5-1.2B-Instruct_int8.litertlm",
-        url = "https://huggingface.co/litert-community/LFM2.5-1.2B-Instruct/resolve/main/LFM2.5-1.2B-Instruct_int8.litertlm",
+        files = listOf(ModelFile("LFM2.5-1.2B-Instruct_int8.litertlm",
+            "https://huggingface.co/litert-community/LFM2.5-1.2B-Instruct/resolve/main/LFM2.5-1.2B-Instruct_int8.litertlm")),
+    ),
+    OPUS(
+        id = "opus",
+        label = "OpusMT 英翻中（最快、翻得較生硬，約 0.1 GB）",
+        shortName = "OpusMT",
+        files = listOf(
+            ModelFile("opus_decoder.onnx", "$OPUS_BASE/onnx/decoder_model_quantized.onnx"),
+            ModelFile("opus_encoder.onnx", "$OPUS_BASE/onnx/encoder_model_quantized.onnx"),
+            ModelFile("opus_source.spm", "$OPUS_BASE/source.spm"),
+            ModelFile("opus_vocab.json", "$OPUS_BASE/vocab.json"),
+        ),
+        isMt = true,
+        minBytes = 10_000_000L,
     );
 
-    fun file(ctx: Context): File = File(modelDir(ctx), fileName)
-    fun partFile(ctx: Context): File = File(modelDir(ctx), "$fileName.part")
+    fun file(ctx: Context): File = File(modelDir(ctx), files[0].name)
+    fun fileOf(ctx: Context, name: String): File = File(modelDir(ctx), name)
+    fun partFile(ctx: Context, f: ModelFile): File = File(modelDir(ctx), "${f.name}.part")
 
     companion object {
         fun byId(id: String?): ModelChoice = entries.firstOrNull { it.id == id } ?: E4B
@@ -47,6 +67,8 @@ enum class ModelChoice(
         }
     }
 }
+
+private const val OPUS_BASE = "https://huggingface.co/Xenova/opus-mt-en-zh/resolve/main"
 
 object Prefs {
     private fun sp(ctx: Context) = ctx.getSharedPreferences("gt", Context.MODE_PRIVATE)
@@ -78,8 +100,8 @@ object Prefs {
         sp(ctx).edit().putInt("memory_epoch", memoryEpoch(ctx) + 1).apply()
     }
 
-    fun downloadId(ctx: Context, m: ModelChoice): Long = sp(ctx).getLong("dl_${m.id}", -1L)
-    fun setDownloadId(ctx: Context, m: ModelChoice, id: Long) = sp(ctx).edit().putLong("dl_${m.id}", id).apply()
+    fun downloadId(ctx: Context, m: ModelChoice, i: Int): Long = sp(ctx).getLong("dl_${m.id}_$i", -1L)
+    fun setDownloadId(ctx: Context, m: ModelChoice, i: Int, id: Long) = sp(ctx).edit().putLong("dl_${m.id}_$i", id).apply()
 }
 
 /** 用系統的下載管理員下載模型（可在背景下載、斷線會自動續傳）。 */
@@ -87,51 +109,73 @@ object ModelStore {
 
     data class Progress(val running: Boolean, val failed: Boolean, val done: Long, val total: Long)
 
-    fun isReady(ctx: Context, m: ModelChoice): Boolean = m.file(ctx).let { it.exists() && it.length() > 100_000_000L }
+    fun isReady(ctx: Context, m: ModelChoice): Boolean =
+        m.file(ctx).let { it.exists() && it.length() >= m.minBytes } &&
+            m.files.all { m.fileOf(ctx, it.name).let { f -> f.exists() && f.length() > 0 } }
 
     fun start(ctx: Context, m: ModelChoice) {
         val dm = ctx.getSystemService(DownloadManager::class.java)!!
-        val old = Prefs.downloadId(ctx, m)
-        if (old != -1L) dm.remove(old)
-        m.partFile(ctx).delete()
-        val req = DownloadManager.Request(Uri.parse(m.url))
-            .setTitle("遊戲翻譯模型：${m.shortName}")
-            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .setDestinationUri(Uri.fromFile(m.partFile(ctx)))
-            .setAllowedOverMetered(true)
-            .setAllowedOverRoaming(true)
-        Prefs.setDownloadId(ctx, m, dm.enqueue(req))
+        for ((i, f) in m.files.withIndex()) {
+            val old = Prefs.downloadId(ctx, m, i)
+            if (old != -1L) dm.remove(old)
+            Prefs.setDownloadId(ctx, m, i, -1L)
+            val dst = m.fileOf(ctx, f.name)
+            if (dst.exists() && dst.length() > 0 && i > 0) continue
+            m.partFile(ctx, f).delete()
+            val req = DownloadManager.Request(Uri.parse(f.url))
+                .setTitle("遊戲翻譯模型：${m.shortName}")
+                .setNotificationVisibility(
+                    if (i == 0) DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
+                    else DownloadManager.Request.VISIBILITY_HIDDEN
+                )
+                .setDestinationUri(Uri.fromFile(m.partFile(ctx, f)))
+                .setAllowedOverMetered(true)
+                .setAllowedOverRoaming(true)
+            Prefs.setDownloadId(ctx, m, i, dm.enqueue(req))
+        }
     }
 
-    /** 查進度；下載完成時把 .part 改名成正式檔。沒有下載中回傳 null。 */
+    /** 查進度；每個檔案下載完成時把 .part 改名成正式檔。沒有下載中回傳 null。 */
     fun poll(ctx: Context, m: ModelChoice): Progress? {
-        val id = Prefs.downloadId(ctx, m)
-        if (id == -1L) return null
         val dm = ctx.getSystemService(DownloadManager::class.java)!!
-        dm.query(DownloadManager.Query().setFilterById(id)).use { c ->
-            if (!c.moveToFirst()) {
-                Prefs.setDownloadId(ctx, m, -1L)
-                return null
-            }
-            val status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
-            val done = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
-            val total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
-            return when (status) {
-                DownloadManager.STATUS_SUCCESSFUL -> {
-                    val part = m.partFile(ctx)
-                    val dst = m.file(ctx)
-                    dst.delete()
-                    if (!part.renameTo(dst)) part.copyTo(dst, overwrite = true).also { part.delete() }
-                    Prefs.setDownloadId(ctx, m, -1L)
-                    null
+        var any = false
+        var running = false
+        var failed = false
+        var done = 0L
+        var total = 0L
+        for ((i, f) in m.files.withIndex()) {
+            val id = Prefs.downloadId(ctx, m, i)
+            if (id == -1L) continue
+            any = true
+            dm.query(DownloadManager.Query().setFilterById(id)).use { c ->
+                if (!c.moveToFirst()) {
+                    Prefs.setDownloadId(ctx, m, i, -1L)
+                    return@use
                 }
-                DownloadManager.STATUS_FAILED -> {
-                    Prefs.setDownloadId(ctx, m, -1L)
-                    dm.remove(id)
-                    Progress(running = false, failed = true, done = done, total = total)
+                val status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                val d = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                val t = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                done += d
+                if (t > 0) total += t
+                when (status) {
+                    DownloadManager.STATUS_SUCCESSFUL -> {
+                        val part = m.partFile(ctx, f)
+                        val dst = m.fileOf(ctx, f.name)
+                        dst.delete()
+                        if (!part.renameTo(dst)) part.copyTo(dst, overwrite = true).also { part.delete() }
+                        Prefs.setDownloadId(ctx, m, i, -1L)
+                    }
+                    DownloadManager.STATUS_FAILED -> {
+                        Prefs.setDownloadId(ctx, m, i, -1L)
+                        dm.remove(id)
+                        failed = true
+                    }
+                    else -> running = true
                 }
-                else -> Progress(running = true, failed = false, done = done, total = total)
             }
         }
+        if (!any) return null
+        if (!running && !failed) return null
+        return Progress(running = running, failed = failed && !running, done = done, total = total)
     }
 }

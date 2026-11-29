@@ -85,7 +85,16 @@ class Translator(private val ctx: Context) {
         }
     }
 
-    fun load(modelPath: String) {
+    private var opus: OpusEngine? = null
+
+    fun load(model: ModelChoice) {
+        if (model.isMt) {
+            opus = OpusEngine(ModelChoice.modelDir(ctx))
+            backendName = "CPU"
+            runCatching { opus?.translate("Hello.") }
+            return
+        }
+        val modelPath = model.file(ctx).absolutePath
         val cacheDir = ctx.cacheDir.path
         val attempts: List<Pair<String, () -> EngineConfig>> = listOf(
             "GPU 加速" to {
@@ -124,6 +133,8 @@ class Translator(private val ctx: Context) {
     }
 
     fun close() {
+        runCatching { opus?.close() }
+        opus = null
         runCatching { base?.close() }
         base = null
         runCatching { engine?.close() }
@@ -167,6 +178,11 @@ class Translator(private val ctx: Context) {
         onPartial: ((String) -> Unit)? = null,
         isWanted: () -> Boolean = { true },
     ): String? {
+        opus?.let { o ->
+            // 傳統翻譯模型：整句一次翻好（很快），固定譯名在翻完後套用
+            val out = o.translate(src, isWanted) ?: return null
+            return applyGlossaryAfter(clean(out, src), src, glossary)
+        }
         val e = engine ?: throw IllegalStateException("模型還沒載入")
         val userText = userMessage(src, glossary)
         val acc = StringBuilder()
@@ -209,6 +225,15 @@ class Translator(private val ctx: Context) {
         }
         error?.let { if (acc.isEmpty()) throw it }
         return clean(synchronized(acc) { acc.toString() }, src)
+    }
+
+    /** OpusMT 不能接受指令，只能把譯文裡殘留的英文名字換成固定譯名。 */
+    private fun applyGlossaryAfter(zh: String, src: String, glossary: Map<String, String>): String {
+        var out = zh
+        for ((en, z) in glossary) {
+            if (src.contains(en, ignoreCase = true)) out = out.replace(en, z, ignoreCase = true)
+        }
+        return out
     }
 
     private fun cleanPartial(s: String): String {

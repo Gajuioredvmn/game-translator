@@ -66,6 +66,8 @@ kotlin {
 dependencies {
     // 手機離線 AI（Gemma 4）
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.0")
+    // OpusMT 英翻中（傳統翻譯模型，ONNX）
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
     // 離線英文文字辨識
     implementation("com.google.mlkit:text-recognition:16.0.1")
     // 簡體 -> 台灣繁體 保險轉換
