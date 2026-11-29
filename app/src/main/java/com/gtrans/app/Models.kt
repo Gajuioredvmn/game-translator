@@ -26,6 +26,13 @@ enum class ModelChoice(
         shortName = "Gemma 4 E2B",
         fileName = "gemma-4-E2B-it.litertlm",
         url = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm",
+    ),
+    LFM(
+        id = "lfm",
+        label = "LFM2.5 1.2B（實驗：最小，中文能力未驗證，約 1.3 GB）",
+        shortName = "LFM2.5 1.2B",
+        fileName = "LFM2.5-1.2B-Instruct_int8.litertlm",
+        url = "https://huggingface.co/litert-community/LFM2.5-1.2B-Instruct/resolve/main/LFM2.5-1.2B-Instruct_int8.litertlm",
     );
 
     fun file(ctx: Context): File = File(modelDir(ctx), fileName)
