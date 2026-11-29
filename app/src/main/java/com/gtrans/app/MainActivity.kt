@@ -184,6 +184,11 @@ class MainActivity : Activity() {
             if (ModelStore.isReady(this, nowActive)) "目前使用：${nowActive.shortName}"
             else "尚未下載模型"
         )
+        // 高通模型下載失敗時，把原因顯示出來（方便回報）
+        GeniexStore.failed?.let { reason ->
+            val m = ModelChoice.entries.firstOrNull { it.id == GeniexStore.currentId }
+            if (m != null && !ModelStore.isReady(this, m)) lines.add("⚠ ${m.shortName} 下載失敗原因：$reason")
+        }
         modelStatus.text = lines.joinToString("\n")
 
         val on = isServiceEnabled()
