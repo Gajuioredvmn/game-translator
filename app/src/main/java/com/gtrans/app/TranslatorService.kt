@@ -470,7 +470,11 @@ class TranslatorService : AccessibilityService() {
                 continue
             }
             // 第一次看到就先開始翻（搶時間）；如果英文還在變，會自動丟掉重翻，畫面上不會出現翻錯的字
-            if (modelReady && pending.add(b.key)) requestTranslate(b.key)
+            if (modelReady) {
+                if (pending.add(b.key)) requestTranslate(b.key)
+                // 英文一被看到就先用原本的底色蓋掉（不等翻譯開始），玩家看不到英文閃過
+                shown.add(Shown(box, "", done = false, estLen = estimateLen(b.key)))
+            }
         }
         // 這次沒辨識到、但同位置也沒有新文字的：先保留一次，避免偶爾漏認就閃
         val extra = ArrayList<Shown>()

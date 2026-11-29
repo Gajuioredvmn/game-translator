@@ -26,13 +26,22 @@ data class TextBox(
     val linePitch: Float = lineHeight * 1.3f,
     /** 框邊到文字的距離（rect 比文字大一圈） */
     val inset: Float = 0f,
+    /** 每一行英文在螢幕上的位置 */
+    val lines: List<Rect> = emptyList(),
 )
 
 /** 用 ML Kit 在手機上離線辨識英文。 */
 class TextDetector {
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
-    private class Raw(val text: String, val rect: Rect, val lineHeight: Float, val lineCount: Int)
+    private class Raw(
+        val text: String,
+        val rect: Rect,
+        val lineHeight: Float,
+        val lineCount: Int,
+        /** 每一行英文的位置（中文要頭尾對齊這些行） */
+        val lines: List<Rect>,
+    )
 
     /**
      * @param bounds 截圖在螢幕上的位置
@@ -50,10 +59,11 @@ class TextDetector {
             if (untouched) {
                 val heights = lines.mapNotNull { it.boundingBox?.height() }
                 val lh = if (heights.isEmpty()) bb.height().toFloat() else heights.average().toFloat()
-                raws.add(Raw(lines.joinToString("\n") { it.text }, Rect(bb), lh, lines.size))
+                val lineRects = lines.map { l -> l.boundingBox?.let { Rect(it) } ?: Rect(bb) }
+                raws.add(Raw(lines.joinToString("\n") { it.text }, Rect(bb), lh, lines.size, lineRects))
             } else {
                 for (segs in perLine) for (seg in segs) {
-                    raws.add(Raw(seg.text, seg.rect, seg.rect.height().toFloat(), 1))
+                    raws.add(Raw(seg.text, seg.rect, seg.rect.height().toFloat(), 1, listOf(Rect(seg.rect))))
                 }
             }
         }
@@ -81,7 +91,13 @@ class TextDetector {
             )
             val pitch = if (r.lineCount > 1) (r.rect.height() - r.lineHeight) / (r.lineCount - 1) else r.lineHeight * 1.3f
             out.add(TextBox(key, screen, r.lineHeight * sy, r.lineCount, colors.bg, colors.fg, tex,
-                linePitch = pitch * sy, inset = pad * sy))
+                linePitch = pitch * sy, inset = pad * sy,
+                lines = r.lines.sortedWith(compareBy({ it.top }, { it.left })).map { l ->
+                    Rect(
+                        bounds.left + (l.left * sx).toInt(), bounds.top + (l.top * sy).toInt(),
+                        bounds.left + (l.right * sx).toInt(), bounds.top + (l.bottom * sy).toInt(),
+                    )
+                }))
         }
         return out
     }
@@ -184,6 +200,7 @@ class TextDetector {
                             Rect(a.rect).apply { union(b.rect) },
                             (a.lineHeight * a.lineCount + b.lineHeight * b.lineCount) / (a.lineCount + b.lineCount),
                             a.lineCount + b.lineCount,
+                            a.lines + b.lines,
                         )
                         list.removeAt(j)
                         changed = true
