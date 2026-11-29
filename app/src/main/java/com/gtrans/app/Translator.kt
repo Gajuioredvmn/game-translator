@@ -86,8 +86,15 @@ class Translator(private val ctx: Context) {
     }
 
     private var opus: OpusEngine? = null
+    private var geniex: GeniexEngine? = null
 
     fun load(model: ModelChoice) {
+        if (model.isGeniex) {
+            geniex = GeniexEngine(ctx, model)
+            backendName = "高通 NPU"
+            runCatching { geniex?.generate(SYSTEM_PROMPT, "Translate:\nHello.") { true } }
+            return
+        }
         if (model.isMt) {
             opus = OpusEngine(ModelChoice.modelDir(ctx))
             backendName = "CPU"
@@ -133,6 +140,8 @@ class Translator(private val ctx: Context) {
     }
 
     fun close() {
+        runCatching { geniex?.close() }
+        geniex = null
         runCatching { opus?.close() }
         opus = null
         runCatching { base?.close() }
@@ -178,6 +187,10 @@ class Translator(private val ctx: Context) {
         onPartial: ((String) -> Unit)? = null,
         isWanted: () -> Boolean = { true },
     ): String? {
+        geniex?.let { g ->
+            val out = g.generate(SYSTEM_PROMPT, userMessage(src, glossary), isWanted) ?: return null
+            return clean(out, src)
+        }
         opus?.let { o ->
             // 傳統翻譯模型：整句一次翻好（很快），固定譯名在翻完後套用
             val out = o.translate(src, isWanted) ?: return null

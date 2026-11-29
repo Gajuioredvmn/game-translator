@@ -18,6 +18,11 @@ enum class ModelChoice(
     val isMt: Boolean = false,
     /** 主檔至少要這麼大才算下載完整 */
     val minBytes: Long = 100_000_000L,
+    /** 用高通 GenieX 下載與執行的模型（Hugging Face 名稱） */
+    val geniexName: String? = null,
+    val geniexQuant: String? = null,
+    /** AI Hub 的 NPU 專用模型要指定晶片（Snapdragon 8 Elite = SM8750） */
+    val geniexChipset: String? = null,
 ) {
     E4B(
         id = "e4b",
@@ -52,9 +57,35 @@ enum class ModelChoice(
         ),
         isMt = true,
         minBytes = 10_000_000L,
+    ),
+    QWEN06(
+        id = "qwen06",
+        label = "Qwen3 0.6B（高通 GenieX，NPU 加速，約 0.4 GB）",
+        shortName = "Qwen3 0.6B",
+        files = emptyList(),
+        geniexName = "unsloth/Qwen3-0.6B-GGUF",
+        geniexQuant = "Q4_0",
+    ),
+    QWEN4B(
+        id = "qwen4b",
+        label = "Qwen3 4B（高通 NPU 專用版，中文好，約 2.5 GB）",
+        shortName = "Qwen3 4B",
+        files = emptyList(),
+        geniexName = "ai-hub-models/Qwen3-4B-Instruct-2507",
+        geniexChipset = "SM8750",
+    ),
+    QWEN8B(
+        id = "qwen8b",
+        label = "Qwen3 8B（實驗：高通 NPU，中文最好但最慢，約 5 GB）",
+        shortName = "Qwen3 8B",
+        files = emptyList(),
+        geniexName = "ai-hub-models/Qwen3-8B",
+        geniexChipset = "SM8750",
     );
 
-    fun file(ctx: Context): File = File(modelDir(ctx), files[0].name)
+    val isGeniex: Boolean get() = geniexName != null
+
+    fun file(ctx: Context): File = File(modelDir(ctx), files.firstOrNull()?.name ?: "$id.none")
     fun fileOf(ctx: Context, name: String): File = File(modelDir(ctx), name)
     fun partFile(ctx: Context, f: ModelFile): File = File(modelDir(ctx), "${f.name}.part")
 
@@ -100,6 +131,9 @@ object Prefs {
         sp(ctx).edit().putInt("memory_epoch", memoryEpoch(ctx) + 1).apply()
     }
 
+    fun geniexReady(ctx: Context, m: ModelChoice): Boolean = sp(ctx).getBoolean("gx_${m.id}", false)
+    fun setGeniexReady(ctx: Context, m: ModelChoice, v: Boolean) = sp(ctx).edit().putBoolean("gx_${m.id}", v).apply()
+
     fun downloadId(ctx: Context, m: ModelChoice, i: Int): Long = sp(ctx).getLong("dl_${m.id}_$i", -1L)
     fun setDownloadId(ctx: Context, m: ModelChoice, i: Int, id: Long) = sp(ctx).edit().putLong("dl_${m.id}_$i", id).apply()
 }
@@ -110,10 +144,11 @@ object ModelStore {
     data class Progress(val running: Boolean, val failed: Boolean, val done: Long, val total: Long)
 
     fun isReady(ctx: Context, m: ModelChoice): Boolean =
-        m.file(ctx).let { it.exists() && it.length() >= m.minBytes } &&
+        if (m.isGeniex) Prefs.geniexReady(ctx, m) else m.file(ctx).let { it.exists() && it.length() >= m.minBytes } &&
             m.files.all { m.fileOf(ctx, it.name).let { f -> f.exists() && f.length() > 0 } }
 
     fun start(ctx: Context, m: ModelChoice) {
+        if (m.isGeniex) { GeniexStore.start(ctx, m); return }
         val dm = ctx.getSystemService(DownloadManager::class.java)!!
         for ((i, f) in m.files.withIndex()) {
             val old = Prefs.downloadId(ctx, m, i)
@@ -143,6 +178,14 @@ object ModelStore {
 
     /** 查進度；每個檔案下載完成時把 .part 改名成正式檔。沒有下載中回傳 null。 */
     fun poll(ctx: Context, m: ModelChoice): Progress? {
+        if (m.isGeniex) {
+            return when {
+                GeniexStore.currentId != m.id -> null
+                GeniexStore.running -> Progress(running = true, failed = false, done = GeniexStore.percent.toLong(), total = 100L)
+                GeniexStore.failed != null && !Prefs.geniexReady(ctx, m) -> Progress(running = false, failed = true, done = 0, total = 0)
+                else -> null
+            }
+        }
         val dm = ctx.getSystemService(DownloadManager::class.java)!!
         var any = false
         var running = false

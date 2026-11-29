@@ -44,6 +44,11 @@ android {
     }
 
     packaging {
+        // 高通 GenieX 的外掛要從 App 的原生函式庫資料夾直接載入
+        jniLibs {
+            useLegacyPackaging = true
+            pickFirsts += listOf("**/libc++_shared.so")
+        }
         resources {
             excludes += listOf(
                 "META-INF/DEPENDENCIES",
@@ -68,6 +73,9 @@ dependencies {
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.0")
     // OpusMT 英翻中（傳統翻譯模型，ONNX）
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+    // 高通 GenieX（Qwen3 0.6B，NPU 加速）
+    implementation("com.qualcomm.qti:geniex-android:0.12.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     // 離線英文文字辨識
     implementation("com.google.mlkit:text-recognition:16.0.1")
     // 簡體 -> 台灣繁體 保險轉換

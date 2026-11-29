@@ -167,7 +167,8 @@ class MainActivity : Activity() {
                 p != null && p.running -> {
                     downloading = true
                     val pct = if (p.total > 0) (p.done * 100 / p.total) else 0
-                    b.text = "${m.shortName}：下載中 $pct%（${mb(p.done)} / ${if (p.total > 0) mb(p.total) else "?"}）"
+                    b.text = if (m.isGeniex) "${m.shortName}：下載中 ${p.done}%"
+                    else "${m.shortName}：下載中 $pct%（${mb(p.done)} / ${if (p.total > 0) mb(p.total) else "?"}）"
                 }
                 p != null && p.failed -> {
                     b.text = "${m.shortName}：下載失敗，按這裡重試"
