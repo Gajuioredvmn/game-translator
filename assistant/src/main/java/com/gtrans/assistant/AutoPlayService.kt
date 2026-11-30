@@ -49,12 +49,11 @@ class AutoPlayService : AccessibilityService() {
         instance = this
         wm = getSystemService(WindowManager::class.java)!!
         loadPoints()
-        if (Prefs.panel(this)) showPanel()
     }
 
     /** 設定裡開關練功面板 */
     fun setPanelVisible(on: Boolean) = main.post {
-        if (on) showPanel() else { stopPlay(); removeAll() }
+        if (on) { if (currentPkg?.let { isGame(it) } == true) showPanel() } else { stopPlay(); removeAll() }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -62,6 +61,21 @@ class AutoPlayService : AccessibilityService() {
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         if (pkg == packageName || pkg == "com.android.systemui") return
         currentPkg = pkg
+        // 練功面板只在遊戲裡出現
+        if (!playing && Prefs.panel(this)) {
+            if (isGame(pkg)) showPanel() else if (panel != null) removeAll()
+        }
+    }
+
+    private val gameCache = HashMap<String, Boolean>()
+
+    @Suppress("DEPRECATION")
+    private fun isGame(pkg: String): Boolean = gameCache.getOrPut(pkg) {
+        runCatching {
+            val ai = packageManager.getApplicationInfo(pkg, 0)
+            ai.category == android.content.pm.ApplicationInfo.CATEGORY_GAME ||
+                (ai.flags and android.content.pm.ApplicationInfo.FLAG_IS_GAME) != 0
+        }.getOrDefault(false)
     }
 
     override fun onInterrupt() {}

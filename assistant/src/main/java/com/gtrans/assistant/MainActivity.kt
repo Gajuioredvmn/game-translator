@@ -77,6 +77,7 @@ class MainActivity : Activity() {
         messages.forEach { addBubble(it) }
         scrollDown()
         checkCrashedLoad()
+        SpeechLang.check(this) { ok, _ -> speechReady = ok }
         ensureLoaded()
         if (!ModelStore.isReady(this, Prefs.model(this)) && settingsView == null) showSettings()
     }
@@ -114,6 +115,8 @@ class MainActivity : Activity() {
         status = TextView(this).apply { textSize = 12f; setTextColor(ACCENT) }
         titles.addView(title); titles.addView(status)
         bar.addView(titles, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        convBtn = barButton("🎧 對話") { toggleConversation() }
+        bar.addView(convBtn)
         bar.addView(barButton("新對話") { confirmNewChat() })
         bar.addView(barButton("設定") { if (settingsView == null) showSettings() else hideSettings() })
         root.addView(bar)
@@ -278,9 +281,11 @@ class MainActivity : Activity() {
                         append(shown.ifEmpty { if (results.isEmpty()) "（沒有回答）" else "" })
                         results.forEach { if (isNotEmpty()) append("\n"); append(it) }
                     }.trim()
-                    if (Prefs.speak(this) && shown.isNotBlank()) speaker.say(shown)
+                    if (convMode) speaker.say(shown.ifBlank { results.joinToString("。") }) { listenAgain() }
+                    else if (Prefs.speak(this) && shown.isNotBlank()) speaker.say(shown)
                 }.onFailure {
                     reply.text = "⚠️ ${it.message ?: it.toString()}"
+                    if (convMode) main.postDelayed({ listenAgain() }, 500)
                 }
                 bubble.text = reply.text
                 markBusy(false)
@@ -383,6 +388,58 @@ class MainActivity : Activity() {
 
     // 按住 🎤：先用手機內建的離線語音辨識轉成文字（比讓 AI 直接聽準確），沒有離線辨識才改用 AI 聽
     private var dictation: android.speech.SpeechRecognizer? = null
+    /** 對話模式：不用按按鈕，一直聽、回答完再繼續聽 */
+    private var convMode = false
+    private lateinit var convBtn: TextView
+    private var speechReady = false
+
+    private fun checkSpeech(then: (() -> Unit)? = null) {
+        SpeechLang.check(this) { ok, downloading ->
+            speechReady = ok
+            when {
+                ok -> then?.invoke()
+                downloading -> AlertDialog.Builder(this).setTitle("下載離線中文語音")
+                    .setMessage("手機正在下載離線中文語音辨識（只要一次，幾十 MB）。\n\n" +
+                        "如果沒有開始下載，請到：設定 → 系統 → 語言 → 「裝置端語音辨識」（或 Google → 語音 → 離線語音辨識），加入「中文（台灣）」。\n\n下載好再回來就能用語音了。")
+                    .setPositiveButton("好", null).show()
+                else -> Toast.makeText(this, "這支手機沒有離線中文語音辨識，請用打字", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun toggleConversation() {
+        if (convMode) { stopConversation(); return }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC); return
+        }
+        if (brain == null) { Toast.makeText(this, "模型還沒準備好", Toast.LENGTH_SHORT).show(); return }
+        checkSpeech {
+            convMode = true
+            convBtn.text = "🎧 對話中"
+            convBtn.setTextColor(ACCENT)
+            WakeService.instance?.holdMic(true)
+            Toast.makeText(this, "直接說話就好，我回答完會繼續聽。再按一次「對話中」結束", Toast.LENGTH_LONG).show()
+            listenAgain()
+        }
+    }
+
+    private fun stopConversation() {
+        convMode = false
+        if (::convBtn.isInitialized) { convBtn.text = "🎧 對話"; convBtn.setTextColor(Color.WHITE) }
+        if (dictating) { runCatching { dictation?.cancel() }; dictationText = ""; dictating = false }
+        micBtn.text = "🎤"; micBtn.alpha = 1f
+        speaker.stop()
+        WakeService.instance?.holdMic(false)
+        brain?.let { setStatus(readyText(it)) }
+    }
+
+    /** 對話模式：回答（和唸完）之後繼續聽 */
+    private fun listenAgain() {
+        if (!convMode || busy || dictating) return
+        micBtn.text = "👂"
+        setStatus("在聽…直接說話")
+        startDictation()
+    }
     private var dictating = false
     private var dictationText = ""
     private var sendOnResult = false
@@ -401,6 +458,7 @@ class MainActivity : Activity() {
         WakeService.instance?.holdMic(true)
         micBtn.text = "🔴"
         setStatus("聽你說…放開就送出")
+        if (convMode) { stopConversation(); return }
         if (android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
             startDictation()
         } else if (b.canHear) {
@@ -415,11 +473,11 @@ class MainActivity : Activity() {
 
     private fun dictationIntent() = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
         .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "zh-TW")
+        .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, SpeechLang.current(this))
         .putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         .putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-        .putExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 4000L)
-        .putExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 4000L)
+        .putExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, if (convMode) 1500L else 4000L)
+        .putExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, if (convMode) 1500L else 4000L)
 
     private fun startDictation() {
         val r = dictation ?: android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(this).also { dictation = it }
@@ -446,8 +504,9 @@ class MainActivity : Activity() {
                 if (error == android.speech.SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
                     error == android.speech.SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED) {
                     runCatching { dictation?.triggerModelDownload(dictationIntent()) }
-                    Toast.makeText(this@MainActivity, "要先下載「中文（台灣）」離線語音，已幫你打開下載", Toast.LENGTH_LONG).show()
                     dictationText = ""
+                    if (convMode) stopConversation()
+                    checkSpeech()
                 }
                 finishDictation()
             }
@@ -460,13 +519,17 @@ class MainActivity : Activity() {
         dictating = false
         micBtn.text = "🎤"
         micBtn.alpha = 1f
-        WakeService.instance?.holdMic(false)
+        if (!convMode) WakeService.instance?.holdMic(false)
         brain?.let { setStatus(readyText(it)) }
         val t = dictationText.trim()
         input.setText("")
         if (t.isEmpty()) {
-            Toast.makeText(this, "沒聽到，按住 🎤 說話，說完再放開", Toast.LENGTH_SHORT).show()
+            if (convMode) main.postDelayed({ listenAgain() }, 300)
+            else Toast.makeText(this, "沒聽到，按住 🎤 說話，說完再放開", Toast.LENGTH_SHORT).show()
             return
+        }
+        if (convMode && Regex("^(結束|結束對話|停止對話|不聊了|掰掰|拜拜)").containsMatchIn(t)) {
+            stopConversation(); speaker.say("好，有事再叫我"); return
         }
         // 直接送出（泡泡裡會顯示聽到的字）
         send(Safety.maskCards(t), null, null, null)
@@ -937,7 +1000,7 @@ class MainActivity : Activity() {
         val on = AutoPlayService.instance != null
         note(col, if (on) "✅ 無障礙權限已開啟（練功與代為操控）" else "無障礙權限目前未開啟")
         col.addView(Switch(this).apply {
-            text = "顯示練功面板"; isChecked = Prefs.panel(this@MainActivity)
+            text = "在遊戲裡顯示練功面板"; isChecked = Prefs.panel(this@MainActivity)
             setOnCheckedChangeListener { _, v -> Prefs.setPanel(this@MainActivity, v); AutoPlayService.instance?.setPanelVisible(v) }
         })
         action(col, if (on) "到無障礙設定關閉" else "到無障礙設定開啟") {
@@ -1073,6 +1136,11 @@ class MainActivity : Activity() {
     @Deprecated("Activity API")
     override fun onBackPressed() {
         if (settingsView != null) hideSettings() else super.onBackPressed()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (convMode) stopConversation()
     }
 
     override fun onResume() {

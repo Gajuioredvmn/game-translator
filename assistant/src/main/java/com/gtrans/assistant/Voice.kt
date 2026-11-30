@@ -194,3 +194,60 @@ class MicPump {
         rec = null
     }
 }
+
+/**
+ * 找出這支手機「已安裝」的離線中文語音辨識語言；沒有就幫忙開始下載。
+ */
+object SpeechLang {
+    private val CANDIDATES = listOf("cmn-Hant-TW", "zh-TW", "zh-Hant-TW", "cmn-Hant", "zh-Hant", "yue-Hant-HK", "cmn-Hans-CN", "zh-CN", "zh")
+    const val DEFAULT = "cmn-Hant-TW"
+
+    fun current(ctx: Context): String =
+        ctx.getSharedPreferences("assistant", Context.MODE_PRIVATE).getString("speech_lang", null) ?: DEFAULT
+
+    private fun save(ctx: Context, s: String) =
+        ctx.getSharedPreferences("assistant", Context.MODE_PRIVATE).edit().putString("speech_lang", s).apply()
+
+    private fun intent(lang: String) = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, lang)
+
+    private fun pick(list: List<String>): String? {
+        for (c in CANDIDATES) list.firstOrNull { it.equals(c, true) }?.let { return it }
+        return list.firstOrNull { it.lowercase().startsWith("cmn") || it.lowercase().startsWith("zh") }
+    }
+
+    /**
+     * 檢查並設定語言。callback（主執行緒）：ok = 已可使用；downloading = 正在下載中文語音。
+     */
+    fun check(ctx: Context, cb: (ok: Boolean, downloading: Boolean) -> Unit) {
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        if (!android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx)) { cb(false, false); return }
+        val r = android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
+        runCatching {
+            r.checkRecognitionSupport(intent(DEFAULT), { it.run() }, object : android.speech.RecognitionSupportCallback {
+                override fun onSupportResult(s: android.speech.RecognitionSupport) {
+                    val installed = pick(s.installedOnDeviceLanguages)
+                    val pending = pick(s.pendingOnDeviceLanguages)
+                    val supported = pick(s.supportedOnDeviceLanguages)
+                    main.post {
+                        when {
+                            installed != null -> { save(ctx, installed); cb(true, false) }
+                            pending != null -> { save(ctx, pending); cb(false, true) }
+                            supported != null -> {
+                                save(ctx, supported)
+                                runCatching { r.triggerModelDownload(intent(supported)) }
+                                cb(false, true)
+                            }
+                            else -> cb(false, false)
+                        }
+                        main.postDelayed({ runCatching { r.destroy() } }, 3000)
+                    }
+                }
+                override fun onError(error: Int) {
+                    main.post { runCatching { r.destroy() }; cb(true, false) } // 查不到就照預設試試
+                }
+            })
+        }.onFailure { runCatching { r.destroy() }; cb(true, false) }
+    }
+}
