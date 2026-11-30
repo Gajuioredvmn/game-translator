@@ -1,13 +1,14 @@
-name: Probe dspark
+name: Probe localdream
 on: push
 jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - run: |
-          git clone -q --depth 1 https://github.com/ggml-org/llama.cpp lc
-          cd lc
-          grep -rn -i "dspark" src/*.cpp include/*.h | head -20
-          echo ===; grep -rn -i "dspark" common/*.cpp common/*.h | head -20
-          echo ===; grep -n "LLAMA_API" include/llama.h | grep -i -E "draft|spec|mtp" | head
-          echo ===; ls common | head -50
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/xororz/local-dream/releases --jq '.[0:3][] | .tag_name + " " + (.prerelease|tostring) + " " + ([.assets[] | .name + ":" + (.size|tostring)] | join(", "))'
+          URL=$(gh api repos/xororz/local-dream/releases --jq '[.[] | select(.prerelease==false)][0].assets[] | select(.name|test("apk$")) | select(.name|test("filter")|not) | .browser_download_url' | head -1)
+          echo "URL=$URL"
+          curl -sL -o ld.apk "$URL"; ls -la ld.apk
+          unzip -l ld.apk | grep -E "lib/|assets/" | awk '{print $1, $4}' | head -80
