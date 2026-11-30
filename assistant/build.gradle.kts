@@ -58,4 +58,6 @@ dependencies {
     // 手機離線 AI（Gemma 4，支援文字、圖片、聲音）
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    // 聲紋辨識（pyannote 模型）
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 }

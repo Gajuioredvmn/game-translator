@@ -13,6 +13,8 @@ enum class AiModel(
     val url: String,
     val minBytes: Long,
     val sizeText: String,
+    /** true = AI 大腦（聊天用）；false = 輔助模型（聲紋） */
+    val isLlm: Boolean = true,
 ) {
     G12B(
         id = "g12b",
@@ -29,13 +31,23 @@ enum class AiModel(
         url = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm",
         minBytes = 2_000_000_000L,
         sizeText = "約 3.7 GB",
+    ),
+    VOICE(
+        id = "voice",
+        label = "聲紋辨識（pyannote，法國開源，只認你的聲音）",
+        fileName = "pyannote-embedding.onnx",
+        url = "https://huggingface.co/deepghs/pyannote-embedding-onnx/resolve/main/model.onnx",
+        minBytes = 5_000_000L,
+        sizeText = "約 18 MB",
+        isLlm = false,
     );
 
     fun file(ctx: Context): File = File(dir(ctx), fileName)
     fun partFile(ctx: Context): File = File(dir(ctx), "$fileName.part")
 
     companion object {
-        fun byId(id: String?): AiModel = entries.firstOrNull { it.id == id } ?: G12B
+        fun byId(id: String?): AiModel = entries.firstOrNull { it.id == id && it.isLlm } ?: G12B
+        val llms get() = entries.filter { it.isLlm }
         fun dir(ctx: Context): File =
             File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "models").also { it.mkdirs() }
     }
@@ -66,6 +78,13 @@ object Prefs {
     /** 背景喚醒 */
     fun wake(ctx: Context): Boolean = sp(ctx).getBoolean("wake", false)
     fun setWake(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("wake", v).apply()
+
+    /** 聲紋：只聽主人的聲音 */
+    fun voiceLock(ctx: Context): Boolean = sp(ctx).getBoolean("voice_lock", false)
+    fun setVoiceLock(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("voice_lock", v).apply()
+    /** 聲紋門檻（越高越嚴格） */
+    fun voiceThreshold(ctx: Context): Float = sp(ctx).getFloat("voice_th", 0.5f)
+    fun setVoiceThreshold(ctx: Context, v: Float) = sp(ctx).edit().putFloat("voice_th", v).apply()
 
     /** 允許上網查詢（預設關閉） */
     fun web(ctx: Context): Boolean = sp(ctx).getBoolean("web", false)
@@ -101,7 +120,7 @@ object ModelStore {
         if (old != -1L) dm.remove(old)
         m.partFile(ctx).delete()
         val req = DownloadManager.Request(Uri.parse(m.url))
-            .setTitle("離線助理模型：${m.name}")
+            .setTitle("離線助理模型：${m.label.substringBefore('（')}")
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             .setDestinationUri(Uri.fromFile(m.partFile(ctx)))
             .setAllowedOverMetered(true)

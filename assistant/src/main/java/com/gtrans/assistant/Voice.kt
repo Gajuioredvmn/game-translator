@@ -117,3 +117,80 @@ class Speaker(ctx: Context) {
     }
     fun shutdown() { runCatching { tts.shutdown() } }
 }
+
+/**
+ * 背景喚醒用的麥克風：自己錄音再交給語音辨識，這樣同一段聲音還能拿來比對聲紋。
+ */
+class MicPump {
+    private var rec: AudioRecord? = null
+    private var thread: Thread? = null
+    @Volatile private var running = false
+    private val queue = java.util.concurrent.LinkedBlockingQueue<ByteArray>(64)
+    private var writer: Thread? = null
+    @Volatile private var out: java.io.OutputStream? = null
+    private var readSide: android.os.ParcelFileDescriptor? = null
+    private val session = ByteArrayOutputStream()
+
+    @SuppressLint("MissingPermission")
+    fun start(): Boolean {
+        if (running) return true
+        val min = AudioRecord.getMinBufferSize(Recorder.RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val r = runCatching {
+            AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, Recorder.RATE,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, Recorder.RATE))
+        }.getOrNull() ?: return false
+        if (r.state != AudioRecord.STATE_INITIALIZED) { r.release(); return false }
+        rec = r
+        running = true
+        r.startRecording()
+        thread = Thread {
+            val buf = ByteArray(1600)
+            while (running) {
+                val n = r.read(buf, 0, buf.size)
+                if (n <= 0) continue
+                val chunk = buf.copyOf(n)
+                synchronized(session) { if (out != null && session.size() < Recorder.RATE * 2 * 15) session.write(chunk) }
+                if (out != null) queue.offer(chunk)
+            }
+        }.also { it.start() }
+        writer = Thread {
+            while (running) {
+                val c = runCatching { queue.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull() ?: continue
+                val o = out ?: continue
+                runCatching { o.write(c) }.onFailure { out = null }
+            }
+        }.also { it.start() }
+        return true
+    }
+
+    /** 開始新的一段：回傳要交給語音辨識的讀取端 */
+    fun newSession(): android.os.ParcelFileDescriptor {
+        endSession()
+        val (r, w) = android.os.ParcelFileDescriptor.createPipe()
+        synchronized(session) { session.reset() }
+        queue.clear()
+        readSide = r
+        out = android.os.ParcelFileDescriptor.AutoCloseOutputStream(w)
+        return r
+    }
+
+    /** 結束這一段，回傳這段的聲音（PCM） */
+    fun endSession(): ByteArray? {
+        val o = out
+        out = null
+        runCatching { o?.close() }
+        runCatching { readSide?.close() }
+        readSide = null
+        return synchronized(session) { if (session.size() > 0) session.toByteArray() else null }
+    }
+
+    fun stop() {
+        endSession()
+        running = false
+        thread?.join(500)
+        writer?.join(500)
+        runCatching { rec?.stop() }
+        runCatching { rec?.release() }
+        rec = null
+    }
+}

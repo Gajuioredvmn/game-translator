@@ -39,6 +39,15 @@ class WakeService : Service() {
     private var commandDeadline = 0L
     private var errorStreak = 0
 
+    /** 聲紋鎖：自己錄音交給辨識，才能比對是不是你 */
+    private var pump: MicPump? = null
+    private var pumpErrors = 0
+    private var pumpBroken = false
+    /** App 裡按住 🎤 錄音時，先把麥克風讓出來 */
+    private var micHeld = false
+
+    private fun lockActive() = Prefs.voiceLock(this) && VoicePrint.isEnrolled(this) && VoicePrint.modelReady(this)
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -66,6 +75,9 @@ class WakeService : Service() {
     override fun onDestroy() {
         instance = null
         main.removeCallbacksAndMessages(null)
+        pump?.stop()
+        pump = null
+        VoicePrint.close()
         runCatching { recognizer?.destroy() }
         recognizer = null
         speaker.shutdown()
@@ -120,12 +132,36 @@ class WakeService : Service() {
 
             override fun onResults(results: Bundle?) {
                 listening = false
+                pumpErrors = 0
+                val audio = pump?.endSession()
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                if (norm(text).isEmpty()) { listenLater(100); return }
+                if (lockActive()) {
+                    // 聲紋鎖：不是你的聲音就不理（判斷不了也不理，安全第一）
+                    val score = if (audio == null) -1f else runCatching { VoicePrint.score(this@WakeService, audio) }.getOrDefault(-1f)
+                    if (score < Prefs.voiceThreshold(this@WakeService)) {
+                        Log.i(TAG, "voice rejected score=$score")
+                        if (mode == Mode.WAKE && findName(norm(text), norm(Prefs.name(this@WakeService))) >= 0) {
+                            updateNote(if (score < 0) "聽不清楚是不是你，沒有動作" else "不是主人的聲音，沒有動作")
+                        }
+                        listenLater(100)
+                        return
+                    }
+                }
                 onHeard(text)
             }
 
             override fun onError(error: Int) {
                 listening = false
+                pump?.endSession()
+                if (pump != null && (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_AUDIO ||
+                        error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED || error == SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT)) {
+                    if (++pumpErrors >= 4) {
+                        // 這支手機的語音辨識不接受我們給的聲音：改回一般收音，聲紋鎖就沒辦法判斷 → 一律不理
+                        pump?.stop(); pump = null; pumpBroken = true
+                        updateNote("這支手機的語音辨識不支援聲紋鎖，請到設定關閉「只聽我的聲音」")
+                    }
+                }
                 when (error) {
                     SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
                         updateNote("請下載「中文（台灣）」離線語音（已幫你打開下載）")
@@ -156,10 +192,29 @@ class WakeService : Service() {
 
     private fun listen() {
         val r = recognizer ?: return
-        if (listening || paused) return
+        if (listening || paused || micHeld) return
+        // 通話中麥克風給電話用，先不聽
+        val am = getSystemService(android.media.AudioManager::class.java)
+        if (am != null && (am.mode == android.media.AudioManager.MODE_IN_CALL || am.mode == android.media.AudioManager.MODE_IN_COMMUNICATION)) {
+            listenLater(3000)
+            return
+        }
+        val intent = recognizeIntent()
+        if (lockActive() && !pumpBroken) {
+            val p = pump ?: MicPump().takeIf { it.start() }?.also { pump = it }
+            if (p != null) {
+                intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, p.newSession())
+                    .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                    .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, android.media.AudioFormat.ENCODING_PCM_16BIT)
+                    .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, Recorder.RATE)
+            }
+        } else if (pump != null) {
+            pump?.stop(); pump = null
+        }
         listening = true
-        runCatching { r.startListening(recognizeIntent()) }.onFailure {
+        runCatching { r.startListening(intent) }.onFailure {
             listening = false
+            pump?.endSession()
             Log.w(TAG, "startListening", it)
             listenLater(2000)
         }
@@ -169,7 +224,28 @@ class WakeService : Service() {
         paused = true
         main.removeCallbacksAndMessages(LISTEN)
         if (listening) runCatching { recognizer?.cancel() }
+        pump?.endSession()
         listening = false
+    }
+
+    /** App 裡要錄音時先讓出麥克風 */
+    fun holdMic(hold: Boolean) = main.post {
+        micHeld = hold
+        if (hold) {
+            if (listening) runCatching { recognizer?.cancel() }
+            listening = false
+            pump?.stop(); pump = null
+        } else listenLater(300)
+    }
+
+    /** 來電：唸出是誰，問要不要接 */
+    fun onIncomingCall(who: String) = main.post {
+        if (mode == Mode.YESNO) finishYesNo(false)
+        askYesNo("$who 打來了，要接嗎？") { ok ->
+            if (MessageListener.ringing == null) return@askYesNo
+            if (ok) { if (!Phone.answer(this)) say("接不起來，請到設定允許接聽電話") }
+            else { if (Phone.decline(this)) say("好，已經掛掉") else say("掛不掉，請到設定允許接聽電話") }
+        }
     }
 
     private fun resume() {
@@ -194,8 +270,8 @@ class WakeService : Service() {
         when (mode) {
             Mode.YESNO -> {
                 when {
-                    Regex("不要|不用|取消|不行|不可以|停").containsMatchIn(text) -> finishYesNo(false)
-                    Regex("好|可以|確定|對|是|允許|沒問題|嗯|OK|ok").containsMatchIn(text) -> finishYesNo(true)
+                    Regex("不要|不用|取消|不行|不可以|停|掛|拒").containsMatchIn(text) -> finishYesNo(false)
+                    Regex("好|可以|確定|對|是|允許|沒問題|嗯|接|OK|ok").containsMatchIn(text) -> finishYesNo(true)
                     else -> say("請說「好」或「不要」")
                 }
                 if (mode == Mode.YESNO) listenLater(100)

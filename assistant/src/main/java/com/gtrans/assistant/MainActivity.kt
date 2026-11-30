@@ -395,6 +395,7 @@ class MainActivity : Activity() {
             return
         }
         speaker.stop()
+        WakeService.instance?.holdMic(true)
         recorder = Recorder().also { runCatching { it.start() } }
         micBtn.text = "🔴"
         setStatus("錄音中…放開就送出")
@@ -413,6 +414,7 @@ class MainActivity : Activity() {
         micBtn.text = "🎤"
         micBtn.alpha = 1f
         val wav = r.stop()
+        WakeService.instance?.holdMic(false)
         brain?.let { setStatus(readyText(it)) }
         if (!send) return
         if (wav == null) {
@@ -557,24 +559,33 @@ class MainActivity : Activity() {
     private val pollTask = object : Runnable {
         override fun run() {
             if (settingsView == null) return
-            val m = Prefs.model(this@MainActivity)
-            val p = ModelStore.poll(this@MainActivity, m)
-            if (p == null && ModelStore.isReady(this@MainActivity, m) && downloadingShown) {
+            var finished = false
+            var any = false
+            for (m in AiModel.entries) {
+                val tv = dlTexts[m] ?: continue
+                val p = ModelStore.poll(this@MainActivity, m)
+                if (p == null) {
+                    if (ModelStore.isReady(this@MainActivity, m)) finished = true
+                    continue
+                }
+                any = any || p.running
+                tv.text = when {
+                    p.failed -> "下載失敗，請檢查網路後重試"
+                    p.total > 0 -> "下載中 %.2f / %.2f GB（%d%%）".format(p.done / 1e9, p.total / 1e9, p.done * 100 / p.total)
+                    else -> "準備下載…"
+                }
+            }
+            if (finished) {
                 downloadingShown = false
                 showSettings()
                 ensureLoaded()
                 return
             }
-            dlText?.text = when {
-                p == null -> dlText?.text
-                p.failed -> "下載失敗，請檢查網路後重試"
-                p.total > 0 -> "下載中 %.1f / %.1f GB（%d%%）".format(p.done / 1e9, p.total / 1e9, p.done * 100 / p.total)
-                else -> "準備下載…"
-            }
+            downloadingShown = any
             main.postDelayed(this, 1000)
         }
     }
-    private var dlText: TextView? = null
+    private val dlTexts = HashMap<AiModel, TextView>()
     private var downloadingShown = false
 
     private fun section(parent: LinearLayout, name: String) {
@@ -622,51 +633,80 @@ class MainActivity : Activity() {
         settingsView = scroll
         content.addView(scroll)
 
-        // ---- 模型 ----
-        val m = Prefs.model(this)
-        section(col, "AI 模型")
-        note(col, m.label + "，" + m.sizeText)
-        val err = Prefs.loadError(this, m)
-        when {
-            ModelStore.isReady(this, m) -> {
-                note(col, when {
-                    brain != null -> "✅ 已載入：" + readyText(brain!!)
-                    loading -> "載入中…"
-                    err != null -> "⚠️ 載入失敗：$err"
-                    else -> "已下載"
-                })
-                if (err != null) {
-                    action(col, "再試一次載入") { Prefs.setLoadError(this, m, null); ensureLoaded(); showSettings() }
-                    if (m == AiModel.G12B) {
-                        note(col, "你的手機可能跑不動 12B。可以改用同家族的 Gemma 4 E4B（Google），比較小、已經證實能在你的手機上跑。")
-                        action(col, "改用 Gemma 4 E4B（會刪掉 12B 釋放空間）") { switchModel(AiModel.E4B) }
+        // ---- 模型（每個都可以單獨下載、卸載）----
+        section(col, "模型管理")
+        note(col, "每個模型都可以單獨下載、刪除。聊天只會用你選的那一個 AI 模型；聲紋模型是給「只聽我的聲音」用的。")
+        dlTexts.clear()
+        val active = Prefs.model(this)
+        for (m in AiModel.entries) {
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = round(Color.WHITE, 12)
+                setPadding(dp(12), dp(10), dp(12), dp(6))
+            }
+            col.addView(box, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+            val using = m.isLlm && m == active
+            box.addView(TextView(this).apply {
+                text = (if (using) "⭐ " else "") + m.label + "　" + m.sizeText
+                textSize = 14f; setTextColor(0xFF1C2433.toInt()); typeface = if (using) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            })
+            val ready = ModelStore.isReady(this, m)
+            val p = ModelStore.poll(this, m)
+            val err = if (m.isLlm) Prefs.loadError(this, m) else null
+            val state = TextView(this).apply { textSize = 13f; setTextColor(ACCENT_DARK) }
+            box.addView(state)
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
+            box.addView(row)
+            fun small(t: String, color: Int = ACCENT_DARK, onClick: () -> Unit) = row.addView(TextView(this).apply {
+                text = t; textSize = 14f; setTextColor(color); setPadding(dp(12), dp(8), dp(4), dp(6)); setOnClickListener { onClick() }
+            })
+            when {
+                p != null && p.running -> {
+                    state.text = "下載中…"
+                    dlTexts[m] = state
+                    downloadingShown = true
+                    small("取消下載", 0xFFD9534F.toInt()) { ModelStore.delete(this, m); showSettings() }
+                }
+                ready -> {
+                    state.text = when {
+                        !m.isLlm -> "✅ 已下載"
+                        using && brain != null -> "✅ 使用中：" + readyText(brain!!)
+                        using && loading -> "載入中…"
+                        err != null -> "⚠️ 載入失敗：$err"
+                        using -> "已下載"
+                        else -> "已下載（沒在使用）"
+                    }
+                    if (using && err != null) small("再試一次") { Prefs.setLoadError(this, m, null); ensureLoaded(); showSettings() }
+                    if (m.isLlm && !using) small("改用這個") { switchModel(m) }
+                    small("刪除", 0xFFD9534F.toInt()) {
+                        AlertDialog.Builder(this).setMessage("確定刪除「${m.label.substringBefore('（')}」，釋放 ${m.sizeText}？之後要用要重新下載。")
+                            .setPositiveButton("刪除") { _, _ ->
+                                val done = {
+                                    ModelStore.delete(this, m)
+                                    if (using) setStatus("尚未下載模型（到「設定」下載）")
+                                    showSettings()
+                                }
+                                if (using) unloadBrain(done) else if (m == AiModel.VOICE) { VoicePrint.close(); done() } else done()
+                            }
+                            .setNegativeButton("取消", null).show()
                     }
                 }
-                action(col, "刪除模型（釋放 ${m.sizeText}）") {
-                    AlertDialog.Builder(this).setMessage("確定刪除 ${m.name}？之後要用要重新下載。")
-                        .setPositiveButton("刪除") { _, _ -> unloadBrain { ModelStore.delete(this, m); setStatus("尚未下載模型"); showSettings() } }
-                        .setNegativeButton("取消", null).show()
+                else -> {
+                    state.text = if (p?.failed == true) "下載失敗，請檢查網路後重試" else "尚未下載"
+                    dlTexts[m] = state
+                    small("下載") { ModelStore.start(this, m); downloadingShown = true; showSettings() }
+                    if (m.isLlm && !using) small("改用這個") { switchModel(m) }
                 }
             }
-            else -> {
-                dlText = TextView(this).apply { textSize = 13f; setTextColor(ACCENT_DARK) }
-                col.addView(dlText)
-                val p = ModelStore.poll(this, m)
-                if (p != null && p.running) {
-                    downloadingShown = true
-                    dlText?.text = "下載中…"
-                    action(col, "取消下載") { ModelStore.delete(this, m); downloadingShown = false; showSettings() }
-                } else {
-                    note(col, "只需要下載這一次（建議用 Wi-Fi），之後完全離線。")
-                    action(col, "下載 ${m.name}（${m.sizeText}）") {
-                        ModelStore.start(this, m); downloadingShown = true; showSettings()
-                    }
-                    if (m == AiModel.E4B) action(col, "改回 Gemma 4 12B") { switchModel(AiModel.G12B) }
-                }
-                main.removeCallbacks(pollTask)
-                main.post(pollTask)
+            if (using && err != null && m == AiModel.G12B) {
+                box.addView(TextView(this).apply {
+                    text = "你的手機可能跑不動 12B，可以下載 Gemma 4 E4B 再按「改用這個」。"
+                    textSize = 12f; setTextColor(0xFF667085.toInt())
+                })
             }
         }
+        main.removeCallbacks(pollTask)
+        main.post(pollTask)
 
         // ---- 助理個性 ----
         section(col, "助理")
@@ -754,6 +794,49 @@ class MainActivity : Activity() {
             }
         })
 
+        // ---- 聲紋 ----
+        section(col, "只聽我的聲音（聲紋）")
+        note(col, "先錄 5 段你說話的聲音建立聲紋。打開後，背景喚醒只接受你的聲音，別人喊它不會理。\n" +
+            "注意：這是方便用的防護，不是保全。有人拿你的錄音、或聲音很像的人有可能騙過它；太吵、感冒時可能認不出你。重要動作還是會照樣先問你。")
+        when {
+            !VoicePrint.modelReady(this) -> note(col, "要先在上面「模型管理」下載聲紋模型（約 18 MB）。")
+            else -> {
+                note(col, if (VoicePrint.isEnrolled(this)) "✅ 已建立你的聲紋" else "還沒建立聲紋")
+                action(col, if (VoicePrint.isEnrolled(this)) "重新錄製聲紋" else "建立聲紋（錄 5 段）") { enrollStep(0, ArrayList()) }
+                if (VoicePrint.isEnrolled(this)) {
+                    col.addView(Switch(this).apply {
+                        text = "只聽我的聲音"; isChecked = Prefs.voiceLock(this@MainActivity)
+                        setOnCheckedChangeListener { _, v -> Prefs.setVoiceLock(this@MainActivity, v) }
+                    })
+                    val levels = listOf("寬鬆" to 0.4f, "一般" to 0.5f, "嚴格" to 0.62f)
+                    val cur = Prefs.voiceThreshold(this)
+                    val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                    row.addView(TextView(this).apply { text = "嚴格程度："; textSize = 14f })
+                    for ((name, v) in levels) row.addView(TextView(this).apply {
+                        text = name; textSize = 14f; setPadding(dp(12), dp(8), dp(12), dp(8))
+                        setTextColor(if (kotlin.math.abs(cur - v) < 0.01f) Color.WHITE else ACCENT_DARK)
+                        background = round(if (kotlin.math.abs(cur - v) < 0.01f) ACCENT_DARK else 0xFFE6F4F1.toInt(), 14)
+                        setOnClickListener { Prefs.setVoiceThreshold(this@MainActivity, v); showSettings() }
+                    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
+                    col.addView(row)
+                    note(col, "常認不出你就調「寬鬆」；別人也叫得動就調「嚴格」或重新錄製。")
+                    action(col, "刪除聲紋") { VoicePrint.clear(this); Prefs.setVoiceLock(this, false); showSettings() }
+                }
+            }
+        }
+
+        // ---- 讀訊息、電話 ----
+        section(col, "讀訊息、接電話")
+        note(col, "• 讀訊息：開啟「通知存取」後，說「小助，LINE 有什麼新訊息」它會唸給你聽；說「回媽媽說我晚點到」它會先問你再直接用通知回覆。銀行、付款類 App 的通知不讀。\n" +
+            "• 接電話：來電時它會說「某某打來了，要接嗎？」，你說「接」或「掛掉」。通話中麥克風給電話用，所以通話中不能叫它掛電話。")
+        note(col, if (MessageListener.instance != null) "✅ 通知存取已開啟" else "通知存取未開啟")
+        action(col, if (MessageListener.instance != null) "到通知存取設定" else "開啟通知存取") {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        }
+        val callOk = checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED
+        note(col, if (callOk) "✅ 已允許接聽電話" else "尚未允許接聽電話")
+        if (!callOk) action(col, "允許接聽電話") { requestPermissions(arrayOf(Manifest.permission.ANSWER_PHONE_CALLS), REQ_CALL) }
+
         section(col, "代為操控")
         note(col, "跟它說「幫我在 LINE 傳『我晚點到』給媽媽」，它會看畫面幫你點、打字。\n" +
             "• 傳送、撥號、刪除、送出、購買這類按鈕，一定先問你（說「好」或按「允許」才按）。\n" +
@@ -801,6 +884,54 @@ class MainActivity : Activity() {
         action(col, "回到對話") { hideSettings() }
     }
 
+    /** 錄 5 段聲音建立聲紋 */
+    private fun enrollStep(i: Int, clips: ArrayList<ByteArray>) {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC); return
+        }
+        val samples = listOf(
+            "${Prefs.name(this)}，今天天氣怎麼樣？", "${Prefs.name(this)}，幫我設明天早上七點的鬧鐘。",
+            "${Prefs.name(this)}，打開 LINE 看看有沒有新訊息。", "我最喜歡的遊戲是太空戰士。", "${Prefs.name(this)}，十分鐘後提醒我休息。",
+        )
+        if (i >= 5) {
+            Toast.makeText(this, "建立聲紋中…", Toast.LENGTH_SHORT).show()
+            Thread {
+                val r = runCatching { VoicePrint.enroll(this, clips) }
+                main.post {
+                    r.onSuccess { sim ->
+                        Prefs.setVoiceLock(this, true)
+                        AlertDialog.Builder(this).setMessage(
+                            "✅ 聲紋建立好了，已打開「只聽我的聲音」。" +
+                                if (sim < 0.5f) "\n\n（5 段錄音差異有點大，如果常認不出你，可以在安靜的地方重錄。）" else "")
+                            .setPositiveButton("好", null).show()
+                    }.onFailure {
+                        AlertDialog.Builder(this).setMessage("建立失敗：${it.message}").setPositiveButton("好", null).show()
+                    }
+                    showSettings()
+                }
+            }.start()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("錄製聲紋 ${i + 1} / 5")
+            .setMessage("按「開始」後，用平常的聲音唸：\n\n「${samples[i]}」\n\n（會錄 4 秒，請在安靜的地方）")
+            .setPositiveButton("開始") { _, _ ->
+                WakeService.instance?.holdMic(true)
+                val rec = Recorder()
+                runCatching { rec.start() }
+                val d = AlertDialog.Builder(this).setMessage("🔴 錄音中…請唸：\n「${samples[i]}」").setCancelable(false).show()
+                main.postDelayed({
+                    d.dismiss()
+                    val wav = rec.stop()
+                    WakeService.instance?.holdMic(false)
+                    if (wav == null) { Toast.makeText(this, "沒錄到聲音，再試一次", Toast.LENGTH_SHORT).show(); enrollStep(i, clips) }
+                    else { clips.add(wav); enrollStep(i + 1, clips) }
+                }, 4000)
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
     private fun numberRow(parent: LinearLayout, label: String, value: Int): EditText {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         row.addView(TextView(this).apply { text = label; textSize = 14f }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -823,9 +954,7 @@ class MainActivity : Activity() {
     }
 
     private fun switchModel(to: AiModel) {
-        val from = Prefs.model(this)
         unloadBrain {
-            ModelStore.delete(this, from)
             Prefs.setModel(this, to)
             Prefs.setLoadError(this, to, null)
             setStatus(if (ModelStore.isReady(this, to)) "" else "尚未下載模型")
@@ -845,6 +974,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_CALL) { showSettings(); return }
         if (requestCode == REQ_WAKE) {
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) WakeService.start(this)
             else { Prefs.setWake(this, false); Toast.makeText(this, "需要麥克風權限才能背景喚醒", Toast.LENGTH_LONG).show() }
@@ -885,6 +1015,7 @@ class MainActivity : Activity() {
         private const val REQ_DOC = 3
         private const val REQ_MIC = 4
         private const val REQ_WAKE = 5
+        private const val REQ_CALL = 6
         private const val BG = 0xFFF4F6F8.toInt()
         private const val DARK = 0xFF20304A.toInt()
         private const val USER = 0xFF2F7D73.toInt()

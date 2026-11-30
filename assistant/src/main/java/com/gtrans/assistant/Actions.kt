@@ -25,6 +25,9 @@ object Actions {
 - 存筆記：<動作>{"做":"筆記","內容":"..."}</動作>
 - 打開 App：<動作>{"做":"開啟","名稱":"相機"}</動作>
 - 自動練功：<動作>{"做":"練功","開關":"開始"}</動作> 或 "停止"
+- 唸出新訊息（LINE 等通知）：<動作>{"做":"唸訊息","App":"LINE"}</動作>（全部 App 就把 App 留空）
+- 回覆訊息（直接用通知回覆，會先問使用者）：<動作>{"做":"回訊息","對象":"媽媽","內容":"我晚點到"}</動作>
+- 接聽來電：<動作>{"做":"接電話"}</動作>；拒接或掛斷：<動作>{"做":"掛電話"}</動作>
 - 代為操控其他 App（要在別的 App 裡幫使用者點按、打字，例如傳訊息、找設定）：<動作>{"做":"操控","目標":"打開 LINE，傳「我晚點到」給媽媽"}</動作>（目標要寫完整、具體）
 規則：只有使用者要求或明顯需要時才寫動作；不確定時間就先問清楚，不要亂猜；動作行之外，用一句話說明你做了什麼。
 """
@@ -98,6 +101,31 @@ object Actions {
             }
             "開啟" -> openApp(ctx, a.getString("名稱"))
             "操控" -> Agent.start(ctx, a.getString("目標"))
+            "唸訊息" -> {
+                if (MessageListener.instance == null) "📩 要先到「設定 → 讀訊息」開啟通知存取，我才看得到訊息"
+                else {
+                    val list = MessageListener.unread(a.optString("App"))
+                    if (list.isEmpty()) "📩 沒有新訊息"
+                    else "📩 " + list.takeLast(8).joinToString("；") { "${it.app}，${it.sender}說：${it.text.take(120)}" }
+                }
+            }
+            "回訊息" -> {
+                val who = a.getString("對象")
+                val text = Safety.maskCards(a.getString("內容"))
+                val m = MessageListener.findReplyable(who)
+                if (m == null) {
+                    // 通知上沒辦法回，就改成打開 App 幫你回（按傳送前一樣會問你）
+                    Agent.start(ctx, "打開 LINE（或對方傳訊息來的 App），找到「$who」的聊天，輸入「$text」後傳送")
+                } else {
+                    Confirm.ask(ctx, "要回覆${m.sender}（${m.app}）：「$text」嗎？") { ok ->
+                        if (!ok) Report.say(ctx, "好，沒有傳")
+                        else Report.say(ctx, if (MessageListener.sendReply(m, text)) "✅ 已回覆${m.sender}" else "⚠️ 回覆失敗，可以叫我打開 App 幫你回")
+                    }
+                    "✉️ 等你確認要不要傳給${m.sender}"
+                }
+            }
+            "接電話" -> if (Phone.answer(ctx)) "📞 已接聽" else "📞 沒辦法接聽（請到設定允許「接聽電話」權限）"
+            "掛電話" -> if (Phone.decline(ctx)) "📞 已掛斷" else "📞 沒辦法掛斷（請到設定允許「接聽電話」權限）"
             "練功" -> {
                 val on = a.optString("開關") != "停止"
                 val svc = AutoPlayService.instance
@@ -138,5 +166,56 @@ object Actions {
         val i = pm.getLaunchIntentForPackage(hit.activityInfo.packageName) ?: return "📱 「$name」打不開"
         start(ctx, i)
         return "📱 已打開 ${hit.loadLabel(pm)}"
+    }
+}
+
+/** 不會卡住畫面的「先問使用者」：有背景喚醒就用說的，也會在畫面上顯示按鈕。 */
+object Confirm {
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
+    fun ask(ctx: Context, question: String, cb: (Boolean) -> Unit) {
+        val svc = AutoPlayService.instance
+        if (svc != null) {
+            Thread { val ok = svc.confirm(question); main.post { cb(ok) } }.start()
+            return
+        }
+        val wake = WakeService.instance
+        if (wake != null) { wake.askYesNo(question) { ok -> main.post { cb(ok) } }; return }
+        // 沒有可以問的方式就不做（安全第一）
+        Report.say(ctx, "要先開啟「無障礙權限」我才能先問過你再傳送，所以這次沒有傳")
+        cb(false)
+    }
+}
+
+/** 把結果告訴使用者：背景喚醒開著就唸出來，同時寫進對話紀錄 */
+object Report {
+    fun say(ctx: Context, text: String) {
+        val app = ctx.applicationContext
+        val log = ChatLog.load(app); log.add(ChatMsg(false, text)); ChatLog.save(app, log)
+        WakeService.instance?.say(text) ?: AutoPlayService.instance?.toast(text)
+            ?: android.os.Handler(android.os.Looper.getMainLooper()).post {
+                android.widget.Toast.makeText(app, text, android.widget.Toast.LENGTH_LONG).show()
+            }
+    }
+}
+
+/** 接聽、拒接電話 */
+object Phone {
+    @Suppress("DEPRECATION", "MissingPermission")
+    fun answer(ctx: Context): Boolean {
+        if (ctx.checkSelfPermission(android.Manifest.permission.ANSWER_PHONE_CALLS) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            val tm = ctx.getSystemService(android.telecom.TelecomManager::class.java)
+            if (tm != null && runCatching { tm.acceptRingingCall(); true }.getOrDefault(false)) return true
+        }
+        return MessageListener.pressCallAction(true)
+    }
+
+    @Suppress("DEPRECATION", "MissingPermission")
+    fun decline(ctx: Context): Boolean {
+        if (ctx.checkSelfPermission(android.Manifest.permission.ANSWER_PHONE_CALLS) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            val tm = ctx.getSystemService(android.telecom.TelecomManager::class.java)
+            if (tm != null && runCatching { tm.endCall() }.getOrDefault(false)) return true
+        }
+        return MessageListener.pressCallAction(false)
     }
 }
