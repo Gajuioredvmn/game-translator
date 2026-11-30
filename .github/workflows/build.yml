@@ -1,14 +1,10 @@
-name: Probe localdream
+name: Probe hf
 on: push
 jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api repos/xororz/local-dream/releases --jq '.[0:3][] | .tag_name + " " + (.prerelease|tostring) + " " + ([.assets[] | .name + ":" + (.size|tostring)] | join(", "))'
-          URL=$(gh api repos/xororz/local-dream/releases --jq '[.[] | select(.prerelease==false)][0].assets[] | select(.name|test("apk$")) | select(.name|test("filter")|not) | .browser_download_url' | head -1)
-          echo "URL=$URL"
-          curl -sL -o ld.apk "$URL"; ls -la ld.apk
-          unzip -l ld.apk | grep -E "lib/|assets/" | awk '{print $1, $4}' | head -80
+      - run: |
+          for r in LatitudeGames/Wayfarer-2-12B-GGUF LatitudeGames/Wayfarer-12B-GGUF bartowski/LatitudeGames_Wayfarer-2-12B-GGUF; do
+            echo "== $r"; curl -s "https://huggingface.co/api/models/$r/tree/main" | python3 -c "import json,sys;[print(f['path'],f.get('size')) for f in json.load(sys.stdin) if isinstance(f,dict)]" || true
+          done
