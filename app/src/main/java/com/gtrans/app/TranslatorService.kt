@@ -439,7 +439,9 @@ class TranslatorService : AccessibilityService() {
         if (!changed && !stale && !hasMisses) return
         lastOcrAt = now
 
-        val boxes = detector?.detect(bmp, area) ?: return
+        val all = detector?.detect(bmp, area) ?: return
+        // 只翻對話：只留像句子的文字（4 個英文單字以上，或兩行以上的段落）；選單、按鈕上的短字詞不碰
+        val boxes = if (Prefs.dialogueOnly(this)) all.filter { isSentence(it) } else all
         // 畫面上大部分是中文（例如已經是中文介面）→ 不翻，避免亂蓋
         if ((detector?.lastCjkRatio ?: 0f) > 0.5f) {
             clearAll()
@@ -451,6 +453,11 @@ class TranslatorService : AccessibilityService() {
     /**
      * @param ocr true = 新的辨識結果；false = 只是翻譯有進度，用上次的結果重畫（不更新追蹤狀態）
      */
+    private fun isSentence(b: TextBox): Boolean {
+        val words = b.key.split(' ').count { w -> w.count { it.isLetter() } >= 2 }
+        return words >= 4 || (b.lineCount >= 2 && words >= 3)
+    }
+
     private fun refresh(boxesIn: List<TextBox>, keepCovered: Boolean = false, ocr: Boolean = true) {
         val tr = translator ?: return
         val boxes = boxesIn.sortedByDescending { it.key.length }

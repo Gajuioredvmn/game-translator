@@ -128,6 +128,10 @@ object Prefs {
     fun activeModel(ctx: Context): ModelChoice = ModelChoice.byId(sp(ctx).getString("model", null))
     fun setActiveModel(ctx: Context, m: ModelChoice) = sp(ctx).edit().putString("model", m.id).apply()
 
+    /** true（預設）= 只翻對話和說明句子；false = 選單、按鈕上的字也翻 */
+    fun dialogueOnly(ctx: Context): Boolean = sp(ctx).getBoolean("dialogue_only", true)
+    fun setDialogueOnly(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("dialogue_only", v).apply()
+
     /** true = 所有 App 都翻譯；false（預設）= 只翻系統標記為遊戲的 App */
     fun allApps(ctx: Context): Boolean = sp(ctx).getBoolean("all_apps", false)
     fun setAllApps(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("all_apps", v).apply()

@@ -93,6 +93,12 @@ class MainActivity : Activity() {
         })
 
         root.addView(android.widget.Switch(this).apply {
+            text = "只翻對話和說明句子（選單、按鈕上的短字詞保留英文，畫面最穩定）"
+            isChecked = Prefs.dialogueOnly(this@MainActivity)
+            setPadding(0, dp(12), 0, dp(4))
+            setOnCheckedChangeListener { _, v -> Prefs.setDialogueOnly(this@MainActivity, v) }
+        })
+        root.addView(android.widget.Switch(this).apply {
             text = "所有 App 都翻譯（預設只翻遊戲；如果你的遊戲沒被翻到再打開）"
             isChecked = Prefs.allApps(this@MainActivity)
             setPadding(0, dp(12), 0, dp(4))
