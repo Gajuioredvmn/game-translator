@@ -1,55 +1,21 @@
-name: Build APK
-
-on:
-  push:
-  workflow_dispatch:
-
-permissions:
-  contents: write
-
+name: Probe
+on: push
 jobs:
-  build:
+  probe:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.14.3"
-
-      - name: Build
-        run: gradle :app:assembleRelease :assistant:assembleRelease --stacktrace
-
-      - name: Rename APK
+      - name: maven
         run: |
-          cp app/build/outputs/apk/release/*.apk GameTranslator.apk
-          cp assistant/build/outputs/apk/release/*.apk OfflineAssistant.apk
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: GameTranslator-APK
-          path: GameTranslator.apk
-
-      # 放到「Releases」，手機上可以直接點下載安裝
-      - name: Publish latest APK
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: 遊戲即時翻譯（最新版）
-          body: 手機打開這頁，點下面的 GameTranslator.apk 下載安裝。
-          files: GameTranslator.apk
-          make_latest: true
-
-      - name: Publish assistant APK
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: assistant-latest
-          name: 離線助理（最新版）
-          body: 手機打開這頁，點下面的 OfflineAssistant.apk 下載安裝。
-          files: OfflineAssistant.apk
-          make_latest: false
+          curl -s https://dl.google.com/android/maven2/com/google/mediapipe/group-index.xml | tr ' ' '\n' | grep -i -A0 "image" | head
+          curl -s https://dl.google.com/android/maven2/com/google/mediapipe/group-index.xml | grep -o '<tasks-vision-image-generator[^>]*>' | head
+          curl -s https://repo1.maven.org/maven2/com/google/mediapipe/tasks-vision-image-generator/maven-metadata.xml | head -30
+      - name: converter
+        run: |
+          git clone -q --depth 1 --filter=blob:none --no-checkout https://github.com/google-ai-edge/mediapipe mp
+          cd mp && git ls-tree -r --name-only HEAD | grep -i -E "image_generator|diffusion" | head -50
+      - name: hf
+        run: |
+          curl -sI https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-v1-5/resolve/main/v1-5-pruned-emaonly.ckpt | head -5
+          curl -s "https://huggingface.co/api/models?search=mediapipe%20image%20generator&limit=20" | head -c 2000
+          echo
+          curl -s "https://huggingface.co/api/models?search=image_generator&limit=20" | head -c 2000
