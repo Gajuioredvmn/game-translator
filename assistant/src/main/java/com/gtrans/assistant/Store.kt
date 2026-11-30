@@ -133,7 +133,11 @@ object ChatLog {
         }.toMutableList()
     }.getOrDefault(mutableListOf())
 
+    /** 對話紀錄有變（背景語音對話寫入時），App 畫面開著就更新 */
+    @Volatile var onChange: (() -> Unit)? = null
+
     fun save(ctx: Context, list: List<ChatMsg>) {
+        onChange?.let { cb -> android.os.Handler(android.os.Looper.getMainLooper()).post(cb) }
         val arr = JSONArray()
         for (m in list.takeLast(300)) {
             arr.put(JSONObject().put("u", m.fromUser).put("t", Safety.maskCards(m.text)).put("i", m.image ?: "").put("v", m.voice))

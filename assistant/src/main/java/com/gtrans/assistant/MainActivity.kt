@@ -86,6 +86,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         speaker.shutdown()
         Painter.onDone = null
+        ChatLog.onChange = null
         runCatching { dictation?.destroy() }
         // 背景喚醒沒開的話，關掉 App 就釋放模型佔用的記憶體
         if (WakeService.instance == null && !Agent.running) Assistant.unload {}
@@ -409,30 +410,34 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 🎧 對話：交給背景服務，切到別的 App 也能繼續講 */
     private fun toggleConversation() {
-        if (convMode) { stopConversation(); return }
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC); return
+        if (WakeService.instance?.conversing == true) {
+            WakeService.endConversation(this)
+            main.postDelayed({ refreshConvButton() }, 500)
+            return
         }
+        val need = arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
+            .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (Manifest.permission.RECORD_AUDIO in need) { requestPermissions(need.toTypedArray(), REQ_MIC); return }
         if (brain == null) { Toast.makeText(this, "模型還沒準備好", Toast.LENGTH_SHORT).show(); return }
         checkSpeech {
-            convMode = true
-            convBtn.text = "🎧 對話中"
-            convBtn.setTextColor(ACCENT)
-            WakeService.instance?.holdMic(true)
-            Toast.makeText(this, "直接說話就好，我回答完會繼續聽。再按一次「對話中」結束", Toast.LENGTH_LONG).show()
-            listenAgain()
+            WakeService.startConversation(this)
+            Toast.makeText(this, "直接說話就好，切到別的 App 也會繼續聽。說「結束」或再按一次就停", Toast.LENGTH_LONG).show()
+            main.postDelayed({ refreshConvButton() }, 800)
         }
+    }
+
+    private fun refreshConvButton() {
+        if (!::convBtn.isInitialized) return
+        val on = WakeService.instance?.conversing == true
+        convBtn.text = if (on) "🎧 對話中" else "🎧 對話"
+        convBtn.setTextColor(if (on) ACCENT else Color.WHITE)
     }
 
     private fun stopConversation() {
         convMode = false
-        if (::convBtn.isInitialized) { convBtn.text = "🎧 對話"; convBtn.setTextColor(Color.WHITE) }
-        if (dictating) { runCatching { dictation?.cancel() }; dictationText = ""; dictating = false }
-        micBtn.text = "🎤"; micBtn.alpha = 1f
-        speaker.stop()
-        WakeService.instance?.holdMic(false)
-        brain?.let { setStatus(readyText(it)) }
+        refreshConvButton()
     }
 
     /** 對話模式：回答（和唸完）之後繼續聽 */
@@ -1202,13 +1207,20 @@ class MainActivity : Activity() {
         if (settingsView != null) hideSettings() else super.onBackPressed()
     }
 
-    override fun onPause() {
-        super.onPause()
-        if (convMode) stopConversation()
-    }
-
     override fun onResume() {
         super.onResume()
+        refreshConvButton()
+        // 背景語音對話寫進紀錄時，畫面跟著更新
+        ChatLog.onChange = {
+            if (!busy) {
+                val log = ChatLog.load(this)
+                if (log.size != messages.size) {
+                    messages.clear(); messages.addAll(log)
+                    chatList.removeAllViews(); messages.forEach { addBubble(it) }; scrollDown()
+                }
+            }
+            refreshConvButton()
+        }
         // 背景語音對話也會寫進紀錄，回到 App 時更新畫面
         if (!busy) {
             val log = ChatLog.load(this)

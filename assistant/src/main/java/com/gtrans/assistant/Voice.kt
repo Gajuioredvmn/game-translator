@@ -77,44 +77,75 @@ class Recorder {
     }
 }
 
-/** 把回答唸出來（手機內建的離線語音）。 */
+/** 把回答唸出來（手機內建的離線語音）。可以一句一句接著唸。 */
 class Speaker(ctx: Context) {
     private var ready = false
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
-    @Volatile private var pending: (() -> Unit)? = null
+    private var pendingCount = 0
+    private var finalQueued = false
+    private var finalCb: (() -> Unit)? = null
+    private var gen = 0
     private val tts = TextToSpeech(ctx.applicationContext) { status ->
         ready = status == TextToSpeech.SUCCESS
+        if (ready) tts.language = Locale.TAIWAN
     }
 
     init {
         tts.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
             override fun onStart(id: String?) {}
-            override fun onDone(id: String?) = finish()
-            @Deprecated("old API") override fun onError(id: String?) = finish()
-            override fun onError(id: String?, code: Int) = finish()
+            override fun onDone(id: String?) = finished(id)
+            @Deprecated("old API") override fun onError(id: String?) = finished(id)
+            override fun onError(id: String?, code: Int) = finished(id)
         })
     }
 
-    private fun finish() {
-        val cb = pending
-        pending = null
-        if (cb != null) main.post(cb)
+    private fun finished(id: String?) = main.post {
+        if (id == null || !id.startsWith("g$gen-")) return@post
+        pendingCount--
+        check()
     }
 
-    /** 唸完（或唸不出來）時呼叫 onDone（主執行緒）。 */
-    fun say(text: String, onDone: (() -> Unit)? = null) {
-        val clean = text.replace(Regex("[*#`>|_]"), "").replace(Regex("\\p{So}"), "")
-            .replace(Regex("https?://\\S+"), "").trim()
-        if (!ready || clean.isEmpty()) { onDone?.let { main.post(it) }; return }
-        pending = onDone
-        tts.language = Locale.TAIWAN
-        tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "reply${System.nanoTime()}")
+    private fun check() {
+        if (finalQueued && pendingCount <= 0) {
+            finalQueued = false
+            val cb = finalCb
+            finalCb = null
+            cb?.invoke()
+        }
     }
 
-    fun stop() {
+    private fun clean(text: String) = text.replace(Regex("```[\\s\\S]*?```"), "（程式碼請看畫面）")
+        .replace(Regex("[*#`>|_]"), "").replace(Regex("\\p{So}"), "")
+        .replace(Regex("https?://\\S+"), "").trim()
+
+    /** 接著唸一段；last = 這是最後一段，全部唸完呼叫 onDone（主執行緒） */
+    fun enqueue(text: String, last: Boolean = false, onDone: (() -> Unit)? = null) = main.post {
+        if (last) { finalQueued = true; finalCb = onDone }
+        val c = clean(text)
+        if (ready && c.isNotEmpty()) {
+            pendingCount++
+            tts.speak(c, TextToSpeech.QUEUE_ADD, null, "g$gen-${System.nanoTime()}")
+        }
+        check()
+    }
+
+    /** 從頭唸（會先停掉正在唸的） */
+    fun say(text: String, onDone: (() -> Unit)? = null) = main.post {
+        stopNow()
+        enqueue(text, true, onDone)
+    }
+
+    private fun stopNow() {
         runCatching { tts.stop() }
-        finish()
+        gen++
+        pendingCount = 0
+        val cb = finalCb
+        finalCb = null
+        finalQueued = false
+        cb?.invoke()
     }
+
+    fun stop() = main.post { stopNow() }
     fun shutdown() { runCatching { tts.shutdown() } }
 }
 

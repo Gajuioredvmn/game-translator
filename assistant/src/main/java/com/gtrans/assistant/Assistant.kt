@@ -78,7 +78,7 @@ object Assistant {
      * 背景用（語音喚醒）：問一句、執行動作，callback 在主執行緒。
      * 同時寫進對話紀錄，打開 App 也看得到。
      */
-    fun voiceTurn(ctx: Context, text: String, onDone: (Result<Turn>) -> Unit) {
+    fun voiceTurn(ctx: Context, text: String, onPartial: (String) -> Unit = {}, onDone: (Result<Turn>) -> Unit) {
         val app = ctx.applicationContext
         val b = brain
         if (b == null || busy) {
@@ -88,7 +88,8 @@ object Assistant {
         busy = true
         val safe = Safety.maskCards(text)
         worker.execute {
-            val r = runCatching { b.ask(withRefs(app, safe), null, null) {} }
+            val prompt = "（語音對話：請用一兩句口語回答，不要條列、不要表情符號；需要動作照樣寫動作）\n" + withRefs(app, safe)
+            val r = runCatching { b.ask(prompt, null, null) { p -> main.post { onPartial(p) } } }
             main.post {
                 busy = false
                 onDone(r.map { full ->

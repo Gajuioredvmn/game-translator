@@ -46,6 +46,33 @@ class WakeService : Service() {
     /** App 裡按住 🎤 錄音時，先把麥克風讓出來 */
     private var micHeld = false
 
+    /** 連續對話中：不用喊名字，直接說就好（說「結束」或 2 分鐘沒說話就停） */
+    @Volatile var conversing = false
+        private set
+    private var convIdleDeadline = 0L
+    private var pendingConvStart = false
+
+    private fun baseMode() = if (conversing) Mode.COMMAND else Mode.WAKE
+    private fun idleNote() = if (conversing) "對話中：直接說話就好，說「結束」可以停" else "喊「${Prefs.name(this)}」叫醒我"
+
+    fun startConversation() = main.post {
+        if (Assistant.brain == null) { say("模型還沒準備好"); return@post }
+        conversing = true
+        mode = Mode.COMMAND
+        convIdleDeadline = System.currentTimeMillis() + CONV_IDLE_MS
+        updateNote(idleNote())
+        say("我在，直接說話就好")
+    }
+
+    fun endConversation(speak: Boolean = true) = main.post {
+        if (!conversing) return@post
+        conversing = false
+        if (mode == Mode.COMMAND) mode = Mode.WAKE
+        updateNote(idleNote())
+        val after = { if (!Prefs.wake(this)) stopSelf() }
+        if (speak) say("好，有事再叫我") { after() } else after()
+    }
+
     private fun lockActive() = Prefs.voiceLock(this) && VoicePrint.isEnrolled(this) && VoicePrint.modelReady(this)
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -64,12 +91,14 @@ class WakeService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        startForeground(NOTE_ID, notification("喊「${Prefs.name(this)}」叫醒我"), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        startForeground(NOTE_ID, notification(idleNote()), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        if (intent?.action == ACTION_CONV) startConversation()
+        else if (intent?.action == ACTION_CONV_END) endConversation()
         Assistant.load(this) { r ->
             r.onFailure { updateNote("模型沒載入：${it.message}") }
         }
         if (recognizer == null) setupRecognizer()
-        return START_STICKY
+        return if (Prefs.wake(this)) START_STICKY else START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -166,7 +195,8 @@ class WakeService : Service() {
                     }
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> updateNote("沒有麥克風權限，請打開 App 允許")
                     SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                        if (mode == Mode.COMMAND && System.currentTimeMillis() > commandDeadline) mode = Mode.WAKE
+                        if (conversing && System.currentTimeMillis() > convIdleDeadline) endConversation(speak = true)
+                        if (!conversing && mode == Mode.COMMAND && System.currentTimeMillis() > commandDeadline) mode = Mode.WAKE
                         if (mode == Mode.YESNO && System.currentTimeMillis() > commandDeadline) finishYesNo(false)
                         listenLater(150)
                     }
@@ -275,7 +305,10 @@ class WakeService : Service() {
                 if (mode == Mode.YESNO) listenLater(100)
             }
             Mode.COMMAND -> {
-                mode = Mode.WAKE
+                if (conversing && Regex("^(結束|結束對話|停止對話|不聊了|掰掰|拜拜|再見|先這樣)").containsMatchIn(text)) {
+                    endConversation(); return
+                }
+                mode = baseMode()
                 handle(text)
             }
             Mode.WAKE -> {
@@ -284,13 +317,11 @@ class WakeService : Service() {
                 if (at < 0) { listenLater(100); return }
                 val cmd = text.substring(at + name.length)
                 wakeScreen()
-                if (cmd.length < 2) {
-                    mode = Mode.COMMAND
-                    commandDeadline = System.currentTimeMillis() + 8000
-                    say("我在，請說")
-                } else {
-                    handle(cmd)
-                }
+                // 叫醒後進入連續對話，接下來不用再喊名字
+                conversing = true
+                convIdleDeadline = System.currentTimeMillis() + CONV_IDLE_MS
+                mode = Mode.COMMAND
+                if (cmd.length < 2) say("我在，請說") else handle(cmd)
             }
         }
     }
@@ -316,18 +347,31 @@ class WakeService : Service() {
         }
         if (Assistant.brain == null) { say("模型還沒準備好"); return }
         pause()
+        convIdleDeadline = System.currentTimeMillis() + CONV_IDLE_MS
         updateNote("思考中：$cmd")
-        Assistant.voiceTurn(this, cmd) { r ->
-            updateNote("喊「${Prefs.name(this)}」叫醒我")
+        speaker.stop()
+        // 邊想邊唸：每想好一句就先唸那一句
+        var spokenLen = 0
+        val onPartial: (String) -> Unit = { p ->
+            val shown = Actions.split(p).first
+            val cut = shown.indexOfLast { it in "。！？!?；\n" } + 1
+            if (cut > spokenLen && cut - spokenLen >= 4) {
+                speaker.enqueue(shown.substring(spokenLen, cut))
+                spokenLen = cut
+            }
+        }
+        Assistant.voiceTurn(this, cmd, onPartial) { r ->
+            updateNote(idleNote())
+            convIdleDeadline = System.currentTimeMillis() + CONV_IDLE_MS
             r.onSuccess { t ->
-                val speech = buildString {
-                    append(t.shown)
+                val rest = buildString {
+                    if (spokenLen < t.shown.length) append(t.shown.substring(spokenLen))
                     // 動作結果去掉表情符號再唸
                     t.results.forEach { append("。").append(it.replace(Regex("^\\W+"), "")) }
-                }.ifBlank { "好" }
+                }.let { if (spokenLen == 0 && it.isBlank()) "好" else it }
                 val q = t.query
-                if (q != null && Prefs.web(this)) {
-                    say(speech) {
+                speaker.enqueue(rest, last = true) {
+                    if (q != null && Prefs.web(this)) {
                         askYesNo("要上網查「$q」嗎？只會送出關鍵字") { ok ->
                             if (!ok) { say("好，不查"); return@askYesNo }
                             pause()
@@ -335,9 +379,7 @@ class WakeService : Service() {
                                 sr.onSuccess { say(it) }.onFailure { say("查不到，請確認有連上網路") }
                             }
                         }
-                    }
-                } else {
-                    say(speech)
+                    } else resume()
                 }
             }.onFailure { say(it.message ?: "出了點問題") }
         }
@@ -355,7 +397,7 @@ class WakeService : Service() {
     private fun finishYesNo(v: Boolean) {
         val cb = yesNoCallback
         yesNoCallback = null
-        mode = Mode.WAKE
+        mode = baseMode()
         cb?.invoke(v)
         listenLater(200)
     }
@@ -366,6 +408,18 @@ class WakeService : Service() {
         private const val CHANNEL = "wake"
         private const val NOTE_ID = 7
         private const val ACTION_STOP = "stop"
+        private const val ACTION_CONV = "conv"
+        private const val ACTION_CONV_END = "conv_end"
+        private const val CONV_IDLE_MS = 120_000L
+
+        /** 開始連續對話（切到別的 App 也會繼續） */
+        fun startConversation(ctx: Context) {
+            ctx.startForegroundService(Intent(ctx, WakeService::class.java).setAction(ACTION_CONV))
+        }
+
+        fun endConversation(ctx: Context) {
+            instance?.endConversation() ?: Unit
+        }
         private val LISTEN = Any()
 
         fun start(ctx: Context) {
