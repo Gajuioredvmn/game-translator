@@ -92,82 +92,82 @@ class OverlayView(ctx: Context) : View(ctx) {
         return Item(box.key, rect, box.bg, box.bgTex, lines, lines.sumOf { it.text.length })
     }
 
-    /** 把中文分配到英文原本的每一行，並讓每一行頭尾對齊英文那一行。 */
+    /**
+     * 排版：從英文第一行的句頭開始，用跟英文一樣大的字一行一行排下去（像書一樣），
+     * 排滿的行左右對齊到英文那一行的句尾；英文單字（名字等）不會被拆開。
+     */
     private fun layoutLines(text: String, box: TextBox): List<Line> {
         val rows: List<Rect> = box.lines.ifEmpty { listOf(box.rect) }
-        // 字太少時只用前面幾行（每行至少一個字）
-        val used = rows.take(min(rows.size, text.length))
-        val widths = used.map { it.width().coerceAtLeast(1).toFloat() }
-        val parts = splitByWidth(text, widths)
-
-        // 統一字級：跟英文一樣高，有一行放不下就整段一起縮（最多縮到 6 成）
-        val p0 = TextPaint(basePaint)
-        val lineH = used.map { it.height() }.sorted()[used.size / 2].toFloat()
+        val tokens = TOKEN.findAll(text).map { it.value }.toList()
+        val lineH = rows.map { it.height() }.sorted()[rows.size / 2].toFloat()
         val base = (lineH * 0.95f).coerceIn(10f, 160f)
+        val pitch = if (rows.size > 1) (rows.last().top - rows.first().top).toFloat() / (rows.size - 1) else lineH * 1.35f
+
+        val p = TextPaint(basePaint)
         var size = base
-        p0.textSize = base
-        for ((i, part) in parts.withIndex()) {
-            if (part.isEmpty()) continue
-            val w = p0.measureText(part)
-            if (w > widths[i]) size = min(size, base * widths[i] / w)
+        var lines: List<String>
+        // 放不下就整段一起縮小一點（最多縮到 7 成），再不行就往下多排幾行
+        while (true) {
+            p.textSize = size
+            lines = fill(tokens, rows, p, pitch)
+            if (lines.size <= rows.size || size <= base * 0.7f) break
+            size *= 0.94f
         }
-        size = max(size, base * 0.6f)
 
         val fgLight = (Color.red(box.fg) * 3 + Color.green(box.fg) * 6 + Color.blue(box.fg)) / 10 > 128
+        val center = rows.size == 1 && box.lineCount == 1 && text.length <= 8
         val out = ArrayList<Line>()
-        for ((i, part) in parts.withIndex()) {
-            if (part.isEmpty()) continue
-            val r = used[i]
-            val p = TextPaint(basePaint)
-            p.color = box.fg
-            p.textSize = size
-            p.setShadowLayer(max(1.5f, size * 0.08f), size * 0.05f, size * 0.05f,
+        for ((i, t) in lines.withIndex()) {
+            val r = rowAt(rows, i, pitch)
+            val lp = TextPaint(basePaint)
+            lp.color = box.fg
+            lp.textSize = size
+            lp.setShadowLayer(max(1.5f, size * 0.08f), size * 0.05f, size * 0.05f,
                 if (fgLight) Color.argb(200, 0, 0, 0) else Color.argb(160, 255, 255, 255))
-            // 字距：讓這一行剛好從英文句頭排到句尾
-            val natural = p.measureText(part)
-            val spacingPx = (r.width() - natural) / part.length
-            p.letterSpacing = (spacingPx / size).coerceIn(-0.3f, 3f)
-            val drawn = p.measureText(part)
-            // 字距到上限還是太短（例如兩個字蓋一長行）就置中，不要硬拉到很開
-            val x = if (drawn < r.width() - size) r.left + (r.width() - drawn) / 2f else r.left.toFloat()
-            val fm = p.fontMetrics
+            val natural = lp.measureText(t)
+            // 不是最後一行、而且已經快排滿：微調字距讓句尾剛好對齊英文句尾
+            if (i < lines.size - 1 && natural > r.width() * 0.8f && t.length > 1) {
+                lp.letterSpacing = ((r.width() - natural) / t.length / size).coerceIn(0f, 0.5f)
+            }
+            val drawn = lp.measureText(t)
+            val x = if (center) r.left + (r.width() - drawn) / 2f else r.left.toFloat()
+            val fm = lp.fontMetrics
             val baseline = r.exactCenterY() - (fm.ascent + fm.descent) / 2f
-            out.add(Line(part, x, baseline, p))
+            out.add(Line(t, x, baseline, lp))
         }
         return out
     }
 
-    /** 依每行寬度比例切字；標點不放在行首。 */
-    private fun splitByWidth(text: String, widths: List<Float>): List<String> {
-        val n = widths.size
-        if (n <= 1) return listOf(text)
-        val total = widths.sum()
-        val counts = IntArray(n) { max(1, Math.round(text.length * widths[it] / total)) }
-        // 修正總數
-        var diff = text.length - counts.sum()
-        var i = n - 1
-        var guard = 0
-        while (diff != 0 && guard++ < 10_000) {
-            if (diff > 0) { counts[i]++; diff-- }
-            else if (counts[i] > 1) { counts[i]--; diff++ }
-            i = if (i == 0) n - 1 else i - 1
-        }
-        val parts = ArrayList<String>()
-        var pos = 0
-        for (c in counts) {
-            val end = min(text.length, pos + c)
-            parts.add(text.substring(pos, end))
-            pos = end
-        }
-        if (pos < text.length) parts[parts.size - 1] = parts.last() + text.substring(pos)
-        // 行首是標點的話，移到上一行行尾
-        for (k in 1 until parts.size) {
-            while (parts[k].isNotEmpty() && parts[k][0] in NO_LINE_START) {
-                parts[k - 1] = parts[k - 1] + parts[k][0]
-                parts[k] = parts[k].substring(1)
+    /** 第 i 行的位置；超過英文行數時依行距往下延伸。 */
+    private fun rowAt(rows: List<Rect>, i: Int, pitch: Float): Rect {
+        if (i < rows.size) return rows[i]
+        val last = rows.last()
+        val dy = ((i - rows.size + 1) * pitch).toInt()
+        val left = rows.minOf { it.left }
+        val right = rows.maxOf { it.right }
+        return Rect(left, last.top + dy, right, last.bottom + dy)
+    }
+
+    /** 依序把字填進每一行；行首不放標點。 */
+    private fun fill(tokens: List<String>, rows: List<Rect>, p: TextPaint, pitch: Float): List<String> {
+        val out = ArrayList<String>()
+        var cur = StringBuilder()
+        var row = 0
+        for (tok in tokens) {
+            val w = rowAt(rows, row, pitch).width().toFloat()
+            val cand = cur.toString() + tok
+            val fits = p.measureText(cand.trimEnd()) <= w
+            val isPunct = tok.length == 1 && tok[0] in NO_LINE_START
+            if (fits || cur.isEmpty() || isPunct) {
+                cur.append(tok)
+            } else {
+                out.add(cur.toString().trim())
+                row++
+                cur = StringBuilder(tok.trimStart())
             }
         }
-        return parts
+        if (cur.isNotBlank()) out.add(cur.toString().trim())
+        return out.filter { it.isNotEmpty() }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -216,5 +216,7 @@ class OverlayView(ctx: Context) : View(ctx) {
         private const val CHARS_PER_SEC = 50L
         private const val FADE_MS = 110f
         private const val NO_LINE_START = "，。、！？：；」』）》〉…,.!?:;)"
+        /** 英文單字、數字一組不拆；其他每個字一組 */
+        private val TOKEN = Regex("[A-Za-z0-9'’\\-]+|\\s+|.")
     }
 }

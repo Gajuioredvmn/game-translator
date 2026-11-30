@@ -41,6 +41,8 @@ class TextDetector {
         val lineCount: Int,
         /** 每一行英文的位置（中文要頭尾對齊這些行） */
         val lines: List<Rect>,
+        /** 說話者名字：不跟對話合併 */
+        val noMerge: Boolean = false,
     )
 
     /**
@@ -57,10 +59,19 @@ class TextDetector {
             val perLine = lines.map { splitLine(it) }
             val untouched = perLine.all { it.size == 1 && it[0].whole }
             if (untouched) {
-                val heights = lines.mapNotNull { it.boundingBox?.height() }
-                val lh = if (heights.isEmpty()) bb.height().toFloat() else heights.average().toFloat()
-                val lineRects = lines.map { l -> l.boundingBox?.let { Rect(it) } ?: Rect(bb) }
-                raws.add(Raw(lines.joinToString("\n") { it.text }, Rect(bb), lh, lines.size, lineRects))
+                // 第一行是說話者名字（短、沒有標點，下一行用引號或括號開頭）→ 名字自己一段，不跟對話混在一起
+                var body = lines
+                if (lines.size >= 2 && isSpeakerName(lines[0].text, lines[1].text)) {
+                    val nb = lines[0].boundingBox
+                    if (nb != null) raws.add(Raw(lines[0].text, Rect(nb), nb.height().toFloat(), 1, listOf(Rect(nb)), noMerge = true))
+                    body = lines.drop(1)
+                }
+                val heights = body.mapNotNull { it.boundingBox?.height() }
+                val rect = Rect(body[0].boundingBox ?: bb)
+                for (l in body) l.boundingBox?.let { rect.union(it) }
+                val lh = if (heights.isEmpty()) rect.height().toFloat() else heights.average().toFloat()
+                val lineRects = body.map { l -> l.boundingBox?.let { Rect(it) } ?: Rect(rect) }
+                raws.add(Raw(body.joinToString("\n") { it.text }, rect, lh, body.size, lineRects))
             } else {
                 for (segs in perLine) for (seg in segs) {
                     raws.add(Raw(seg.text, seg.rect, seg.rect.height().toFloat(), 1, listOf(Rect(seg.rect))))
@@ -212,7 +223,18 @@ class TextDetector {
         return list
     }
 
+    private fun isSpeakerName(first: String, next: String): Boolean {
+        val f = first.trim()
+        val words = f.split(' ').filter { it.isNotBlank() }
+        if (words.isEmpty() || words.size > 3 || f.length > 24) return false
+        if (f.any { it in ".,!?:;\"“”(" }) return false
+        if (!f[0].isUpperCase()) return false
+        val n = next.trimStart()
+        return n.isNotEmpty() && n[0] in "\"“'‘(「"
+    }
+
     private fun canMerge(a: Raw, b: Raw): Boolean {
+        if (a.noMerge || b.noMerge) return false
         if (b.rect.top < a.rect.top) return false
         val lh = max(a.lineHeight, b.lineHeight)
         if (abs(a.lineHeight - b.lineHeight) > lh * 0.3f) return false

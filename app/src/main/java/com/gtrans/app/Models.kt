@@ -73,16 +73,7 @@ enum class ModelChoice(
         files = emptyList(),
         geniexName = "ai-hub-models/Qwen3-4B-Instruct-2507",
         geniexChipset = "SM8750",
-    ),
-    QWEN8B(
-        id = "qwen8b",
-        label = "Qwen3 8B（實驗：高通 NPU，中文最好但最慢，約 5 GB）",
-        shortName = "Qwen3 8B",
-        files = emptyList(),
-        geniexName = "ai-hub-models/Qwen3-8B",
-        geniexChipset = "SM8750",
     );
-
     val isGeniex: Boolean get() = geniexName != null
 
     fun file(ctx: Context): File = File(modelDir(ctx), files.firstOrNull()?.name ?: "$id.none")
