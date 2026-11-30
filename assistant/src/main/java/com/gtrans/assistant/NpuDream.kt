@@ -164,8 +164,10 @@ object NpuDream {
     private fun healthy(): Boolean = runCatching {
         val c = URL("http://127.0.0.1:$PORT/health").openConnection() as HttpURLConnection
         c.connectTimeout = 1000; c.readTimeout = 2000
-        c.responseCode == 200
-    }.getOrDefault(false)
+        c.responseCode in 200..499
+    }.onFailure { lastHealthError = it.toString() }.getOrDefault(false)
+
+    @Volatile private var lastHealthError = ""
 
     private fun ensureRunning(ctx: Context, s: Style) {
         if (process?.isAlive == true && serving == s && healthy()) return
@@ -195,10 +197,15 @@ object NpuDream {
         while (System.currentTimeMillis() < deadline) {
             if (!p.isAlive) throw IllegalStateException("NPU 引擎啟動失敗：" + lastLog())
             if (healthy()) return
+            // 引擎說已經在聽了，再給連線一點時間
+            if (synchronized(log) { log.any { it.contains("Server listening") } }) {
+                Thread.sleep(800)
+                if (healthy()) return
+            }
             Thread.sleep(500)
         }
         stop()
-        throw IllegalStateException("NPU 引擎啟動逾時：" + lastLog())
+        throw IllegalStateException("NPU 引擎連不上（$lastHealthError）：" + lastLog())
     }
 
     private fun lastLog() = synchronized(log) { log.takeLast(4).joinToString(" / ") }.take(300)
