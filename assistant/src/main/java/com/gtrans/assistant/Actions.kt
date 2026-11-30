@@ -38,7 +38,7 @@ object Actions {
 不要自己寫「已開始幫你」「已設定」這類結果文字，App 會自己顯示結果。只有使用者要求或明顯需要時才寫動作；不確定時間就先問清楚，不要亂猜；動作行之外，用一句話說明你做了什麼。
 """
 
-    private val TAG = Regex("<動作>([\\s\\S]*?)</動作>")
+    private val TAG = Regex("<[動动]作>([\\s\\S]*?)</[動动]作>")
 
     /** 把回答切成「要顯示的文字」和「要執行的動作」。 */
     fun split(reply: String): Pair<String, List<JSONObject>> {
@@ -47,10 +47,10 @@ object Actions {
         }.toList()
         // 還沒寫完的 <動作> 也先藏起來，避免畫面出現半截 JSON
         var text = TAG.replace(reply, "")
-        val open = text.indexOf("<動作>")
+        val open = Regex("<[動动]作>").find(text)?.range?.first ?: -1
         if (open >= 0) text = text.substring(0, open)
         val partial = text.lastIndexOf('<')
-        if (partial >= 0 && "<動作>".startsWith(text.substring(partial))) text = text.substring(0, partial)
+        if (partial >= 0 && ("<動作>".startsWith(text.substring(partial)) || "<动作>".startsWith(text.substring(partial)))) text = text.substring(0, partial)
         return text.trim() to actions
     }
 

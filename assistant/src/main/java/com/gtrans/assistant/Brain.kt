@@ -284,7 +284,9 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
                 sb.append("\n你記得關於使用者的事（自然地運用，不要每次都提起）：\n")
                 mem.forEach { sb.append("- ").append(it).append('\n') }
             }
-            sb.append('\n').append(Actions.GUIDE.trim()).append('\n')
+            // 太小的模型看不懂操作手機的規則，只會亂下指令，就只聊天
+            if (Prefs.primary(ctx) !in listOf(AiModel.LFM25, AiModel.QWEN35_08B)) sb.append('\n').append(Actions.GUIDE.trim()).append('\n')
+            else sb.append("\n你只負責聊天回答問題，不要寫任何 <動作>。\n")
             val recent = ChatLog.load(ctx).takeLast(6)
             if (recent.isNotEmpty()) {
                 sb.append("\n上次聊到的內容（參考用）：\n")
