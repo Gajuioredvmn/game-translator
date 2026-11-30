@@ -206,15 +206,25 @@ class WakeService : Service() {
                 emptyStreak = 0
                 everHeard = true
                 status("聽到：$text")
-                if (lockActive()) {
+                // 回答「不要」誰說都算（取消不會有危險）
+                val denyOnly = mode == Mode.YESNO && Regex(DENY).containsMatchIn(norm(text))
+                if (lockActive() && !denyOnly) {
                     // 聲紋鎖：不是你的聲音就不理（判斷不了也不理，安全第一）
                     if (audio != null && RingRecorder.isSilent(audio)) {
                         updateNote("系統不讓 App 同時錄音，聲紋鎖無法判斷；請到設定關閉「只聽我的聲音」")
                         listenLater(100); return
                     }
                     val score = if (audio == null) -1f else runCatching { VoicePrint.score(this@WakeService, audio) }.getOrDefault(-1f)
-                    if (score < Prefs.voiceThreshold(this@WakeService)) {
+                    // 確認的時候稍微放寬一點（「好」這種短句比較難比對）
+                    val need = Prefs.voiceThreshold(this@WakeService) - (if (mode == Mode.YESNO) 0.08f else 0f)
+                    if (score < need) {
                         Log.i(TAG, "voice rejected score=$score")
+                        if (mode == Mode.YESNO) {
+                            status("聲紋鎖：聽不出是你（${if (score < 0) "太短" else "%.2f".format(score)}）")
+                            say(if (score < 0) "太短了聽不出是不是你，請說長一點，例如「好，可以打」，或直接點允許"
+                                else "聽不出是你的聲音，請再說一次「好，可以打」，或直接點允許")
+                            return
+                        }
                         if (mode == Mode.WAKE && findName(norm(text), norm(Prefs.name(this@WakeService))) >= 0) {
                             updateNote(if (score < 0) "聽不清楚是不是你，沒有動作" else "不是主人的聲音，沒有動作")
                         }
@@ -372,7 +382,7 @@ class WakeService : Service() {
         when (mode) {
             Mode.YESNO -> {
                 when {
-                    Regex("不要|不用|取消|不行|不可以|停|掛|拒").containsMatchIn(text) -> finishYesNo(false)
+                    Regex(DENY).containsMatchIn(text) -> finishYesNo(false)
                     Regex("好|可以|確定|對|是|允許|沒問題|嗯|接|OK|ok").containsMatchIn(text) -> finishYesNo(true)
                     else -> say("請說「好」或「不要」")
                 }
@@ -479,7 +489,9 @@ class WakeService : Service() {
         yesNoCallback = cb
         say(question.replace("\n", "，")) {
             mode = Mode.YESNO
-            commandDeadline = System.currentTimeMillis() + 15_000
+            commandDeadline = System.currentTimeMillis() + 28_000
+            status("❓ 等你回答：好／不要")
+            listenLater(150)
         }
     }
 
@@ -496,6 +508,7 @@ class WakeService : Service() {
         /** App 畫面開著時顯示語音狀態 */
         @Volatile var onStatus: ((String) -> Unit)? = null
         private const val TAG = "WakeService"
+        private const val DENY = "不要|不用|取消|不行|不可以|停|掛|拒"
         private const val CHANNEL = "wake"
         private const val NOTE_ID = 7
         private const val ACTION_STOP = "stop"

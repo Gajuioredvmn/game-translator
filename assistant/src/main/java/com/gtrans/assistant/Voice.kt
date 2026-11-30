@@ -138,18 +138,19 @@ class Speaker(ctx: Context) {
 
     /** 從頭唸（會先停掉正在唸的） */
     fun say(text: String, onDone: (() -> Unit)? = null) = main.post {
-        stopNow()
+        // 換新的一句：舊的那句的「唸完」不再呼叫（不然會在唸新句子時就開始聽，聽到自己的聲音）
+        stopNow(notify = false)
         enqueue(text, true, onDone)
     }
 
-    private fun stopNow() {
+    private fun stopNow(notify: Boolean = true) {
         runCatching { tts.stop() }
         gen++
         pendingCount = 0
         val cb = finalCb
         finalCb = null
         finalQueued = false
-        cb?.invoke()
+        if (notify) cb?.invoke()
     }
 
     fun stop() = main.post { stopNow() }
