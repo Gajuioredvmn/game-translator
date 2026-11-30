@@ -245,7 +245,7 @@ class MainActivity : Activity() {
         messages.add(reply)
         val bubble = addBubble(reply)
         scrollDown()
-        setBusy(true)
+        markBusy(true)
 
         // 資料庫裡有相關的內容就一起給 AI 參考
         val refs = if (audio == null) Knowledge.search(this, text) else emptyList()
@@ -282,14 +282,14 @@ class MainActivity : Activity() {
                     reply.text = "⚠️ ${it.message ?: it.toString()}"
                 }
                 bubble.text = reply.text
-                setBusy(false)
+                markBusy(false)
                 scrollDown()
                 ChatLog.save(this, messages)
             }
         }
     }
 
-    private fun setBusy(v: Boolean) {
+    private fun markBusy(v: Boolean) {
         busy = v || Agent.running
         sendBtn.text = if (v) "■" else "➤"
         if (!v) brain?.let { setStatus(readyText(it)) } else setStatus("思考中…（按 ■ 停止）")
@@ -317,7 +317,7 @@ class MainActivity : Activity() {
         messages.add(reply)
         val bubble = addBubble(reply)
         scrollDown()
-        setBusy(true)
+        markBusy(true)
         setStatus("上網查詢中…")
         worker.execute {
             val result = runCatching {
@@ -340,7 +340,7 @@ class MainActivity : Activity() {
                     reply.text = "⚠️ 查不到：${it.message ?: "請確認手機有連上網路"}"
                 }
                 bubble.text = reply.text
-                setBusy(false)
+                markBusy(false)
                 scrollDown()
                 ChatLog.save(this, messages)
             }
