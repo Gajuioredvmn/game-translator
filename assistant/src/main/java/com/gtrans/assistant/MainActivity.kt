@@ -1,0 +1,794 @@
+package com.gtrans.assistant
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContentValues
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.provider.Settings
+import android.text.InputType
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.concurrent.Executors
+
+class MainActivity : Activity() {
+
+    private val main = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor()
+
+    private lateinit var title: TextView
+    private lateinit var status: TextView
+    private lateinit var content: FrameLayout
+    private lateinit var chatScroll: ScrollView
+    private lateinit var chatList: LinearLayout
+    private lateinit var inputRow: LinearLayout
+    private lateinit var input: EditText
+    private lateinit var sendBtn: Button
+    private lateinit var micBtn: Button
+    private lateinit var attachPreview: LinearLayout
+    private var settingsView: View? = null
+
+    private val messages = mutableListOf<ChatMsg>()
+    private var pendingImage: ByteArray? = null
+    private var pendingImageFile: File? = null
+    private var cameraUri: Uri? = null
+
+    @Volatile private var brain: Brain? = null
+    @Volatile private var loading = false
+    @Volatile private var busy = false
+    private var recorder: Recorder? = null
+    private lateinit var speaker: Speaker
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        speaker = Speaker(this)
+        buildUi()
+        messages.addAll(ChatLog.load(this))
+        messages.forEach { addBubble(it) }
+        scrollDown()
+        checkCrashedLoad()
+        ensureLoaded()
+        if (!ModelStore.isReady(this, Prefs.model(this)) && settingsView == null) showSettings()
+    }
+
+    override fun onDestroy() {
+        speaker.shutdown()
+        worker.execute { runCatching { brain?.close() } }
+        worker.shutdown()
+        super.onDestroy()
+    }
+
+    // ================= 版面 =================
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun round(color: Int, r: Int = 16) = GradientDrawable().apply { setColor(color); cornerRadius = dp(r).toFloat() }
+
+    private fun buildUi() {
+        window.statusBarColor = DARK
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(BG)
+            fitsSystemWindows = true
+        }
+        // 上方標題列
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(DARK)
+            setPadding(dp(14), dp(8), dp(6), dp(8))
+        }
+        val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        title = TextView(this).apply { textSize = 18f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD }
+        status = TextView(this).apply { textSize = 12f; setTextColor(ACCENT) }
+        titles.addView(title); titles.addView(status)
+        bar.addView(titles, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bar.addView(barButton("新對話") { confirmNewChat() })
+        bar.addView(barButton("設定") { if (settingsView == null) showSettings() else hideSettings() })
+        root.addView(bar)
+
+        content = FrameLayout(this)
+        chatList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(10), dp(10), dp(10)) }
+        chatScroll = ScrollView(this).apply { addView(chatList); isFillViewport = true }
+        content.addView(chatScroll)
+        root.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        attachPreview = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(4), dp(10), 0); visibility = View.GONE
+        }
+        root.addView(attachPreview)
+
+        // 輸入列
+        inputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            setBackgroundColor(Color.WHITE)
+        }
+        inputRow.addView(roundButton("📷") { pickImage() })
+        input = EditText(this).apply {
+            hint = "問我任何事…"
+            maxLines = 5
+            textSize = 16f
+            background = round(0xFFF0F2F5.toInt(), 20)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        }
+        inputRow.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = dp(4); marginEnd = dp(4)
+        })
+        micBtn = roundButton("🎤") {}
+        setupMic()
+        inputRow.addView(micBtn)
+        sendBtn = roundButton("➤") { if (busy) brain?.cancel() else sendText() }
+        inputRow.addView(sendBtn)
+        root.addView(inputRow)
+
+        setContentView(root)
+        refreshTitle()
+    }
+
+    private fun barButton(text: String, onClick: () -> Unit) = TextView(this).apply {
+        this.text = text
+        textSize = 14f
+        setTextColor(Color.WHITE)
+        setPadding(dp(10), dp(8), dp(10), dp(8))
+        setOnClickListener { onClick() }
+    }
+
+    private fun roundButton(text: String, onClick: () -> Unit) = Button(this).apply {
+        this.text = text
+        textSize = 18f
+        minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+        setPadding(0, 0, 0, 0)
+        background = round(0xFFE6F4F1.toInt(), 22)
+        layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+        setOnClickListener { onClick() }
+    }
+
+    private fun refreshTitle() {
+        title.text = Prefs.name(this)
+    }
+
+    private fun setStatus(s: String) = main.post { status.text = s }
+
+    // ================= 對話 =================
+
+    private fun addBubble(m: ChatMsg): TextView {
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = if (m.fromUser) Gravity.END else Gravity.START
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        m.image?.let { path ->
+            val bmp = runCatching { decodeScaled(File(path), dp(180)) }.getOrNull()
+            if (bmp != null) wrap.addView(ImageView(this).apply {
+                setImageBitmap(bmp)
+                adjustViewBounds = true
+                maxHeight = dp(200)
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        val tv = TextView(this).apply {
+            text = m.text
+            textSize = 16f
+            setTextIsSelectable(false)
+            setLineSpacing(0f, 1.15f)
+            setTextColor(if (m.fromUser) Color.WHITE else 0xFF1C2433.toInt())
+            background = round(if (m.fromUser) USER else Color.WHITE, 16)
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            maxWidth = (resources.displayMetrics.widthPixels * 0.82).toInt()
+            setOnLongClickListener {
+                getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("text", text))
+                Toast.makeText(this@MainActivity, "已複製", Toast.LENGTH_SHORT).show()
+                true
+            }
+        }
+        wrap.addView(tv)
+        chatList.addView(wrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        return tv
+    }
+
+    private fun scrollDown() = chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+
+    private fun sendText() {
+        val raw = input.text.toString().trim()
+        if (raw.isEmpty() && pendingImage == null) return
+        input.setText("")
+        val text = Safety.maskCards(raw.ifEmpty { "請看這張圖，告訴我你看到什麼。" })
+        send(text, pendingImage, pendingImageFile?.absolutePath, null)
+        clearAttachment()
+    }
+
+    private fun send(text: String, image: ByteArray?, imagePath: String?, audio: ByteArray?) {
+        val b = brain
+        if (b == null) {
+            Toast.makeText(this, if (loading) "模型載入中，請稍等" else "請先到「設定」下載模型", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (busy) return
+        speaker.stop()
+        val userMsg = ChatMsg(true, if (audio != null) "🎤 語音訊息" else text, imagePath, audio != null)
+        messages.add(userMsg)
+        addBubble(userMsg)
+        val reply = ChatMsg(false, "…")
+        messages.add(reply)
+        val bubble = addBubble(reply)
+        scrollDown()
+        setBusy(true)
+
+        // 資料庫裡有相關的內容就一起給 AI 參考
+        val refs = if (audio == null) Knowledge.search(this, text) else emptyList()
+        val prompt = buildString {
+            if (refs.isNotEmpty()) {
+                append("以下是使用者資料庫裡的參考資料，回答時優先根據它：\n")
+                refs.forEach { append(it).append("\n\n") }
+                append("問題：")
+            }
+            append(if (audio != null) "（使用者用語音說了這段話，請聽完後直接回答他。）" else text)
+        }
+        worker.execute {
+            val result = runCatching {
+                b.ask(prompt, image, audio) { partial ->
+                    main.post {
+                        bubble.text = Actions.split(partial).first.ifEmpty { "…" }
+                        scrollDown()
+                    }
+                }
+            }
+            main.post {
+                result.onSuccess { full ->
+                    val (shown, actions) = Actions.split(full)
+                    val results = actions.map { Actions.run(this, it) }
+                    reply.text = buildString {
+                        append(shown.ifEmpty { if (results.isEmpty()) "（沒有回答）" else "" })
+                        results.forEach { if (isNotEmpty()) append("\n"); append(it) }
+                    }.trim()
+                    if (Prefs.speak(this) && shown.isNotBlank()) speaker.say(shown)
+                }.onFailure {
+                    reply.text = "⚠️ ${it.message ?: it.toString()}"
+                }
+                bubble.text = reply.text
+                setBusy(false)
+                scrollDown()
+                ChatLog.save(this, messages)
+            }
+        }
+    }
+
+    private fun setBusy(v: Boolean) {
+        busy = v
+        sendBtn.text = if (v) "■" else "➤"
+        if (!v) brain?.let { setStatus(readyText(it)) } else setStatus("思考中…（按 ■ 停止）")
+    }
+
+    private fun confirmNewChat() {
+        AlertDialog.Builder(this)
+            .setMessage("清掉畫面上的對話，開始新的對話？（記憶和筆記會保留）")
+            .setPositiveButton("新對話") { _, _ ->
+                if (busy) brain?.cancel()
+                messages.clear()
+                chatList.removeAllViews()
+                ChatLog.clear(this)
+                worker.execute { runCatching { brain?.newConversation() } }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    // ================= 語音 =================
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupMic() {
+        micBtn.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.isPressed = true
+                    startRecording()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.isPressed = false
+                    stopRecording(send = e.actionMasked == MotionEvent.ACTION_UP)
+                }
+            }
+            true
+        }
+    }
+
+    private fun startRecording() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+            return
+        }
+        val b = brain
+        if (b == null || busy) {
+            Toast.makeText(this, if (busy) "等它回答完" else "模型還沒準備好", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!b.canHear) {
+            Toast.makeText(this, "這個模型在你的手機上不能聽聲音，請用打字", Toast.LENGTH_LONG).show()
+            return
+        }
+        speaker.stop()
+        recorder = Recorder().also { runCatching { it.start() } }
+        micBtn.text = "🔴"
+        setStatus("錄音中…放開就送出")
+        tickLevel()
+    }
+
+    private fun tickLevel() {
+        val r = recorder ?: return
+        micBtn.alpha = 0.6f + 0.4f * minOf(1f, r.level * 4)
+        main.postDelayed({ tickLevel() }, 80)
+    }
+
+    private fun stopRecording(send: Boolean) {
+        val r = recorder ?: return
+        recorder = null
+        micBtn.text = "🎤"
+        micBtn.alpha = 1f
+        val wav = r.stop()
+        brain?.let { setStatus(readyText(it)) }
+        if (!send) return
+        if (wav == null) {
+            Toast.makeText(this, "按住 🎤 說話，說完再放開", Toast.LENGTH_SHORT).show()
+            return
+        }
+        send("", null, null, wav)
+    }
+
+    // ================= 圖片 =================
+
+    private fun pickImage() {
+        val b = brain
+        if (b != null && !b.canSee) {
+            Toast.makeText(this, "這個模型在你的手機上目前不能看圖", Toast.LENGTH_LONG).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setItems(arrayOf("拍照", "從相簿選")) { _, which ->
+                if (which == 0) {
+                    val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        ContentValues().apply {
+                            put(MediaStore.Images.Media.DISPLAY_NAME, "assistant_${System.currentTimeMillis()}.jpg")
+                            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                        })
+                    cameraUri = uri
+                    runCatching {
+                        startActivityForResult(Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, uri), REQ_CAMERA)
+                    }.onFailure { Toast.makeText(this, "找不到相機", Toast.LENGTH_SHORT).show() }
+                } else {
+                    startActivityForResult(Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*"), REQ_GALLERY)
+                }
+            }
+            .show()
+    }
+
+    @Deprecated("Activity API")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK) {
+            if (requestCode == REQ_CAMERA) cameraUri?.let { runCatching { contentResolver.delete(it, null, null) } }
+            return
+        }
+        when (requestCode) {
+            REQ_CAMERA -> cameraUri?.let { attachImage(it) }
+            REQ_GALLERY -> data?.data?.let { attachImage(it) }
+            REQ_DOC -> data?.data?.let { importDoc(it) }
+        }
+    }
+
+    private fun attachImage(uri: Uri) {
+        val bytes = runCatching { contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+        if (bytes == null) { Toast.makeText(this, "讀不到這張圖", Toast.LENGTH_SHORT).show(); return }
+        // 縮小到 1024 以內，AI 看得比較快
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        var sample = 1
+        while (maxOf(opts.outWidth, opts.outHeight) / (sample * 2) >= 1024) sample *= 2
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: run { Toast.makeText(this, "看不懂這個圖檔", Toast.LENGTH_SHORT).show(); return }
+        val scale = 1024f / maxOf(bmp.width, bmp.height)
+        val small = if (scale < 1f) Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true) else bmp
+        val out = ByteArrayOutputStream()
+        small.compress(Bitmap.CompressFormat.JPEG, 88, out)
+        val jpg = out.toByteArray()
+        val f = File(ChatLog.imageDir(this), "img_${System.currentTimeMillis()}.jpg").apply { writeBytes(jpg) }
+        pendingImage = jpg
+        pendingImageFile = f
+        attachPreview.removeAllViews()
+        attachPreview.addView(ImageView(this).apply { setImageBitmap(small); adjustViewBounds = true },
+            LinearLayout.LayoutParams(dp(64), dp(64)))
+        attachPreview.addView(TextView(this).apply {
+            text = "  已附上圖片（按這裡取消）"; textSize = 13f; setTextColor(0xFF667085.toInt())
+            setOnClickListener { clearAttachment() }
+        })
+        attachPreview.visibility = View.VISIBLE
+        input.hint = "想問這張圖什麼？"
+    }
+
+    private fun clearAttachment() {
+        pendingImage = null
+        pendingImageFile = null
+        attachPreview.removeAllViews()
+        attachPreview.visibility = View.GONE
+        input.hint = "問我任何事…"
+    }
+
+    private fun decodeScaled(f: File, max: Int): Bitmap? {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f.path, o)
+        var s = 1
+        while (maxOf(o.outWidth, o.outHeight) / (s * 2) >= max) s *= 2
+        return BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = s })
+    }
+
+    // ================= 模型載入 =================
+
+    private fun readyText(b: Brain) = buildString {
+        append("離線・${b.model.name}・${b.backendName}")
+        if (b.canSee) append("・看圖")
+        if (b.canHear) append("・聽聲音")
+    }
+
+    /** 上次載入到一半 App 被系統關掉（記憶體不夠），記下來提示改用備用模型 */
+    private fun checkCrashedLoad() {
+        val sp = getSharedPreferences("assistant", MODE_PRIVATE)
+        val m = sp.getString("loading_model", null) ?: return
+        sp.edit().remove("loading_model").apply()
+        val model = AiModel.byId(m)
+        Prefs.setLoadError(this, model, "上次載入時 App 被關掉，可能是手機記憶體不夠")
+    }
+
+    private fun ensureLoaded() {
+        val m = Prefs.model(this)
+        if (brain != null || loading) return
+        if (!ModelStore.isReady(this, m)) { setStatus("尚未下載模型（到「設定」下載）"); return }
+        if (Prefs.loadError(this, m) != null) {
+            setStatus("⚠️ ${m.name} 載入失敗，請到「設定」查看")
+            return
+        }
+        loading = true
+        setStatus("載入 ${m.name} 中…（第一次可能要 1–2 分鐘）")
+        val sp = getSharedPreferences("assistant", MODE_PRIVATE)
+        sp.edit().putString("loading_model", m.id).commit()
+        worker.execute {
+            val b = Brain(applicationContext, m)
+            val r = runCatching { b.load() }
+            sp.edit().remove("loading_model").commit()
+            main.post {
+                loading = false
+                r.onSuccess {
+                    brain = b
+                    setStatus(readyText(b))
+                }.onFailure {
+                    runCatching { b.close() }
+                    Prefs.setLoadError(this, m, it.message ?: it.toString())
+                    setStatus("⚠️ ${m.name} 載入失敗，請到「設定」查看")
+                }
+                settingsView?.let { showSettings() }
+            }
+        }
+    }
+
+    private fun unloadBrain(then: () -> Unit) {
+        val b = brain
+        brain = null
+        worker.execute {
+            runCatching { b?.close() }
+            main.post(then)
+        }
+    }
+
+    // ================= 設定 =================
+
+    private fun hideSettings() {
+        settingsView?.let { content.removeView(it) }
+        settingsView = null
+        inputRow.visibility = View.VISIBLE
+        main.removeCallbacks(pollTask)
+    }
+
+    private val pollTask = object : Runnable {
+        override fun run() {
+            if (settingsView == null) return
+            val m = Prefs.model(this@MainActivity)
+            val p = ModelStore.poll(this@MainActivity, m)
+            if (p == null && ModelStore.isReady(this@MainActivity, m) && downloadingShown) {
+                downloadingShown = false
+                showSettings()
+                ensureLoaded()
+                return
+            }
+            dlText?.text = when {
+                p == null -> dlText?.text
+                p.failed -> "下載失敗，請檢查網路後重試"
+                p.total > 0 -> "下載中 %.1f / %.1f GB（%d%%）".format(p.done / 1e9, p.total / 1e9, p.done * 100 / p.total)
+                else -> "準備下載…"
+            }
+            main.postDelayed(this, 1000)
+        }
+    }
+    private var dlText: TextView? = null
+    private var downloadingShown = false
+
+    private fun section(parent: LinearLayout, name: String) {
+        parent.addView(TextView(this).apply {
+            text = name; textSize = 15f; typeface = Typeface.DEFAULT_BOLD; setTextColor(DARK)
+            setPadding(0, dp(18), 0, dp(6))
+        })
+    }
+
+    private fun note(parent: LinearLayout, s: String) {
+        parent.addView(TextView(this).apply {
+            text = s; textSize = 13f; setTextColor(0xFF667085.toInt()); setLineSpacing(0f, 1.2f)
+            setPadding(0, dp(2), 0, dp(4))
+        })
+    }
+
+    private fun action(parent: LinearLayout, s: String, onClick: () -> Unit) {
+        parent.addView(Button(this).apply {
+            text = s; isAllCaps = false; setOnClickListener { onClick() }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+
+    private fun card(parent: LinearLayout, text: String, onDelete: () -> Unit) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = round(Color.WHITE, 10)
+            setPadding(dp(12), dp(6), dp(4), dp(6))
+        }
+        row.addView(TextView(this).apply { this.text = text; textSize = 14f; setTextColor(0xFF1C2433.toInt()) },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(TextView(this).apply {
+            this.text = "刪除"; textSize = 13f; setTextColor(0xFFD9534F.toInt()); setPadding(dp(10), dp(6), dp(10), dp(6))
+            setOnClickListener { onDelete() }
+        })
+        parent.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(6)
+        })
+    }
+
+    private fun showSettings() {
+        settingsView?.let { content.removeView(it) }
+        inputRow.visibility = View.GONE
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(16), dp(40)) }
+        val scroll = ScrollView(this).apply { setBackgroundColor(BG); addView(col) }
+        settingsView = scroll
+        content.addView(scroll)
+
+        // ---- 模型 ----
+        val m = Prefs.model(this)
+        section(col, "AI 模型")
+        note(col, m.label + "，" + m.sizeText)
+        val err = Prefs.loadError(this, m)
+        when {
+            ModelStore.isReady(this, m) -> {
+                note(col, when {
+                    brain != null -> "✅ 已載入：" + readyText(brain!!)
+                    loading -> "載入中…"
+                    err != null -> "⚠️ 載入失敗：$err"
+                    else -> "已下載"
+                })
+                if (err != null) {
+                    action(col, "再試一次載入") { Prefs.setLoadError(this, m, null); ensureLoaded(); showSettings() }
+                    if (m == AiModel.G12B) {
+                        note(col, "你的手機可能跑不動 12B。可以改用同家族的 Gemma 4 E4B（Google），比較小、已經證實能在你的手機上跑。")
+                        action(col, "改用 Gemma 4 E4B（會刪掉 12B 釋放空間）") { switchModel(AiModel.E4B) }
+                    }
+                }
+                action(col, "刪除模型（釋放 ${m.sizeText}）") {
+                    AlertDialog.Builder(this).setMessage("確定刪除 ${m.name}？之後要用要重新下載。")
+                        .setPositiveButton("刪除") { _, _ -> unloadBrain { ModelStore.delete(this, m); setStatus("尚未下載模型"); showSettings() } }
+                        .setNegativeButton("取消", null).show()
+                }
+            }
+            else -> {
+                dlText = TextView(this).apply { textSize = 13f; setTextColor(ACCENT_DARK) }
+                col.addView(dlText)
+                val p = ModelStore.poll(this, m)
+                if (p != null && p.running) {
+                    downloadingShown = true
+                    dlText?.text = "下載中…"
+                    action(col, "取消下載") { ModelStore.delete(this, m); downloadingShown = false; showSettings() }
+                } else {
+                    note(col, "只需要下載這一次（建議用 Wi-Fi），之後完全離線。")
+                    action(col, "下載 ${m.name}（${m.sizeText}）") {
+                        ModelStore.start(this, m); downloadingShown = true; showSettings()
+                    }
+                    if (m == AiModel.E4B) action(col, "改回 Gemma 4 12B") { switchModel(AiModel.G12B) }
+                }
+                main.removeCallbacks(pollTask)
+                main.post(pollTask)
+            }
+        }
+
+        // ---- 助理個性 ----
+        section(col, "助理")
+        val nameEdit = EditText(this).apply { setText(Prefs.name(this@MainActivity)); hint = "名字"; textSize = 15f }
+        col.addView(TextView(this).apply { text = "名字"; textSize = 13f })
+        col.addView(nameEdit)
+        val personaEdit = EditText(this).apply {
+            setText(Prefs.persona(this@MainActivity)); textSize = 15f; minLines = 2
+            hint = "例如：說話幽默、叫我老大、回答盡量簡短"
+        }
+        col.addView(TextView(this).apply { text = "個性、說話方式"; textSize = 13f })
+        col.addView(personaEdit)
+        val speak = Switch(this).apply {
+            text = "回答完自動唸出來"; isChecked = Prefs.speak(this@MainActivity)
+            setOnCheckedChangeListener { _, v -> Prefs.setSpeak(this@MainActivity, v) }
+        }
+        col.addView(speak)
+        action(col, "儲存助理設定") {
+            Prefs.setName(this, nameEdit.text.toString())
+            Prefs.setPersona(this, personaEdit.text.toString().ifBlank { Prefs.DEFAULT_PERSONA })
+            refreshTitle()
+            worker.execute { runCatching { brain?.newConversation() } }
+            Toast.makeText(this, "已儲存，新的設定立刻生效", Toast.LENGTH_SHORT).show()
+        }
+
+        // ---- 記憶 ----
+        section(col, "它記得的事")
+        note(col, "跟它說「記住…」它就會記下來。也可以在這裡自己新增或刪除。")
+        val mem = Memory.of(this).all()
+        if (mem.isEmpty()) note(col, "（還沒有）")
+        mem.forEachIndexed { i, s -> card(col, s) { Memory.of(this).removeAt(i); reloadPrompt(); showSettings() } }
+        action(col, "新增一件要記住的事") {
+            askText("要它記住什麼？", "") { Memory.of(this).add(it); reloadPrompt(); showSettings() }
+        }
+
+        // ---- 筆記 ----
+        section(col, "筆記")
+        val notes = Notes.of(this).all()
+        if (notes.isEmpty()) note(col, "（還沒有，跟它說「幫我記筆記…」）")
+        notes.forEachIndexed { i, s -> card(col, s) { Notes.of(this).removeAt(i); showSettings() } }
+
+        // ---- 資料庫 ----
+        section(col, "資料庫（教它新知識）")
+        note(col, "匯入你的筆記、攻略、說明書（文字檔），問問題時它會先查這裡再回答。")
+        val files = Knowledge.files(this)
+        if (files.isEmpty()) note(col, "（還沒有資料）")
+        files.forEach { f -> card(col, "📄 ${f.nameWithoutExtension}（${f.length() / 1024 + 1} KB）") { Knowledge.delete(f); showSettings() } }
+        action(col, "匯入文字檔") {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/*"), REQ_DOC)
+        }
+        action(col, "貼上文字新增") {
+            askText("標題", "") { t ->
+                askText("內容（可以直接貼上）", "") { body -> Knowledge.add(this, t, body); showSettings() }
+            }
+        }
+
+        // ---- 自動練功 ----
+        section(col, "自動練功（單機遊戲）")
+        note(col, "1. 按下面按鈕，到「無障礙」開啟「離線助理・自動練功」。\n" +
+            "2. 打開遊戲，畫面左邊會出現小面板：按 ＋ 放點，拖到要按的位置；點一下圓圈可換成「按住／左滑／右滑」（左右滑可以當搖桿來回走路遇敵）。\n" +
+            "3. 按 ▶ 開始，按 ■ 停止。也可以跟助理說「開始練功」。\n" +
+            "安全：只在你按 ▶ 時的那個遊戲裡點；跳出付款視窗或切到別的 App 會自動暫停。不練功時建議把權限關掉。")
+        val on = AutoPlayService.instance != null
+        note(col, if (on) "✅ 已開啟" else "目前未開啟")
+        action(col, if (on) "到無障礙設定關閉" else "到無障礙設定開啟") {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        val gap = numberRow(col, "每次點擊間隔（毫秒）", Prefs.tapGapMs(this))
+        val hold = numberRow(col, "按住／滑動持續（毫秒）", Prefs.holdMs(this))
+        action(col, "儲存練功設定") {
+            gap.text.toString().toIntOrNull()?.let { Prefs.setTapGapMs(this, it.coerceIn(50, 60_000)) }
+            hold.text.toString().toIntOrNull()?.let { Prefs.setHoldMs(this, it.coerceIn(100, 30_000)) }
+            Toast.makeText(this, "已儲存", Toast.LENGTH_SHORT).show()
+        }
+
+        // ---- 隱私 ----
+        section(col, "隱私與安全")
+        note(col, "• 模型下載完後完全離線，對話、照片、錄音都只存在這支手機。\n" +
+            "• 沒有任何付款功能；像信用卡號的數字會自動遮成 ****，不會存起來。\n" +
+            "• 它能做的手機操作只有：鬧鐘、計時、行程、記住事情、筆記、開 App、練功。")
+        action(col, "清除所有對話紀錄") {
+            AlertDialog.Builder(this).setMessage("刪除所有對話紀錄和對話裡的圖片？")
+                .setPositiveButton("刪除") { _, _ ->
+                    messages.clear(); chatList.removeAllViews(); ChatLog.clear(this)
+                    worker.execute { runCatching { brain?.newConversation() } }
+                }
+                .setNegativeButton("取消", null).show()
+        }
+        action(col, "回到對話") { hideSettings() }
+    }
+
+    private fun numberRow(parent: LinearLayout, label: String, value: Int): EditText {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        row.addView(TextView(this).apply { text = label; textSize = 14f }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val e = EditText(this).apply { setText(value.toString()); inputType = InputType.TYPE_CLASS_NUMBER; textSize = 15f }
+        row.addView(e, LinearLayout.LayoutParams(dp(100), ViewGroup.LayoutParams.WRAP_CONTENT))
+        parent.addView(row)
+        return e
+    }
+
+    private fun askText(titleText: String, initial: String, onOk: (String) -> Unit) {
+        val e = EditText(this).apply { setText(initial); minLines = 2 }
+        val box = FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(e) }
+        AlertDialog.Builder(this).setTitle(titleText).setView(box)
+            .setPositiveButton("確定") { _, _ -> e.text.toString().trim().takeIf { it.isNotEmpty() }?.let(onOk) }
+            .setNegativeButton("取消", null).show()
+    }
+
+    private fun reloadPrompt() {
+        if (!busy) worker.execute { runCatching { brain?.newConversation() } }
+    }
+
+    private fun switchModel(to: AiModel) {
+        val from = Prefs.model(this)
+        unloadBrain {
+            ModelStore.delete(this, from)
+            Prefs.setModel(this, to)
+            Prefs.setLoadError(this, to, null)
+            setStatus(if (ModelStore.isReady(this, to)) "" else "尚未下載模型")
+            ensureLoaded()
+            showSettings()
+        }
+    }
+
+    private fun importDoc(uri: Uri) {
+        val text = runCatching { contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull()
+        if (text.isNullOrBlank()) { Toast.makeText(this, "讀不到內容（只支援文字檔）", Toast.LENGTH_SHORT).show(); return }
+        val name = uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.') ?: "資料"
+        Knowledge.add(this, name, text)
+        Toast.makeText(this, "已匯入「$name」", Toast.LENGTH_SHORT).show()
+        showSettings()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_MIC && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            Toast.makeText(this, "可以了，按住 🎤 說話", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    @Deprecated("Activity API")
+    override fun onBackPressed() {
+        if (settingsView != null) hideSettings() else super.onBackPressed()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 從無障礙設定回來時更新「已開啟」狀態
+        if (settingsView != null && !downloadingShown) showSettings()
+    }
+
+    companion object {
+        private const val REQ_CAMERA = 1
+        private const val REQ_GALLERY = 2
+        private const val REQ_DOC = 3
+        private const val REQ_MIC = 4
+        private const val BG = 0xFFF4F6F8.toInt()
+        private const val DARK = 0xFF20304A.toInt()
+        private const val USER = 0xFF2F7D73.toInt()
+        private const val ACCENT = 0xFF7FD3C4.toInt()
+        private const val ACCENT_DARK = 0xFF2F7D73.toInt()
+    }
+}

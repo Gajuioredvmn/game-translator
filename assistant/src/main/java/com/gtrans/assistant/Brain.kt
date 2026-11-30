@@ -1,0 +1,183 @@
+package com.gtrans.assistant
+
+import android.content.Context
+import android.util.Log
+import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.Content
+import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.Conversation
+import com.google.ai.edge.litertlm.ConversationConfig
+import com.google.ai.edge.litertlm.Engine
+import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.Message
+import com.google.ai.edge.litertlm.MessageCallback
+import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.ThinkingConfig
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * 手機裡的 AI 大腦（LiteRT-LM 跑 Gemma 4）。只能在同一條背景執行緒使用。
+ */
+class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
+
+    private var engine: Engine? = null
+    private var conv: Conversation? = null
+
+    var backendName = ""
+        private set
+    /** 這次載入有沒有開啟看圖、聽聲音 */
+    var canSee = false
+        private set
+    var canHear = false
+        private set
+
+    @Volatile private var cancelled = false
+
+    fun load() {
+        val path = model.file(ctx).absolutePath
+        val cache = ctx.cacheDir.path
+        data class Try(val name: String, val see: Boolean, val hear: Boolean, val make: () -> EngineConfig)
+        val tries = listOf(
+            Try("GPU", true, true) {
+                EngineConfig(modelPath = path, backend = Backend.GPU(), visionBackend = Backend.GPU(),
+                    audioBackend = Backend.CPU(), cacheDir = cache)
+            },
+            Try("GPU", false, true) {
+                EngineConfig(modelPath = path, backend = Backend.GPU(), audioBackend = Backend.CPU(), cacheDir = cache)
+            },
+            Try("GPU", false, false) { EngineConfig(modelPath = path, backend = Backend.GPU(), cacheDir = cache) },
+            Try("CPU", true, true) {
+                EngineConfig(modelPath = path, backend = Backend.CPU(), visionBackend = Backend.CPU(),
+                    audioBackend = Backend.CPU(), cacheDir = cache)
+            },
+            Try("CPU", false, false) { EngineConfig(modelPath = path, backend = Backend.CPU(), cacheDir = cache) },
+        )
+        var last: Throwable? = null
+        for (t in tries) {
+            var e: Engine? = null
+            try {
+                e = Engine(t.make())
+                e.initialize()
+                engine = e
+                backendName = t.name
+                canSee = t.see
+                canHear = t.hear
+                newConversation()
+                return
+            } catch (err: Throwable) {
+                Log.w(TAG, "load failed on ${t.name} see=${t.see} hear=${t.hear}", err)
+                last = err
+                runCatching { e?.close() }
+                engine = null
+            }
+        }
+        throw last ?: IllegalStateException("模型無法載入")
+    }
+
+    /** 開新對話（記憶、個性改了也要重開，AI 才會用新的設定）。 */
+    fun newConversation() {
+        val e = engine ?: return
+        runCatching { conv?.close() }
+        conv = e.createConversation(
+            ConversationConfig(
+                systemInstruction = Contents.of(systemPrompt(ctx)),
+                samplerConfig = SamplerConfig(topK = 40, topP = 0.95, temperature = 0.7),
+                thinkingConfig = ThinkingConfig(enableThinking = false),
+            )
+        )
+    }
+
+    fun cancel() {
+        cancelled = true
+        runCatching { conv?.cancelProcess() }
+    }
+
+    /**
+     * 送出一則訊息（可以附圖片、聲音），邊產生邊回呼 onPartial。
+     * 回傳完整回答；被中止回傳目前為止的內容。
+     */
+    fun ask(text: String, image: ByteArray?, audio: ByteArray?, onPartial: (String) -> Unit): String {
+        val c = conv ?: throw IllegalStateException("模型還沒載入")
+        cancelled = false
+        val parts = ArrayList<Content>()
+        if (image != null) {
+            if (!canSee) throw IllegalStateException("這個模型在你的手機上目前不能看圖")
+            parts.add(Content.ImageBytes(image))
+        }
+        if (audio != null) {
+            if (!canHear) throw IllegalStateException("這個模型在你的手機上目前不能聽聲音")
+            parts.add(Content.AudioBytes(audio))
+        }
+        parts.add(Content.Text(text))
+
+        val acc = StringBuilder()
+        var error: Throwable? = null
+        val done = CountDownLatch(1)
+        var lastPush = 0L
+        c.sendMessageAsync(Contents.of(*parts.toTypedArray()), object : MessageCallback {
+            override fun onMessage(message: Message) {
+                val now = android.os.SystemClock.uptimeMillis()
+                val snapshot = synchronized(acc) { acc.append(message.toString()); acc.toString() }
+                if (now - lastPush > 80) {
+                    lastPush = now
+                    runCatching { onPartial(snapshot) }
+                }
+            }
+            override fun onDone() = done.countDown()
+            override fun onError(throwable: Throwable) {
+                error = throwable
+                done.countDown()
+            }
+        })
+        val start = android.os.SystemClock.uptimeMillis()
+        while (!done.await(50, TimeUnit.MILLISECONDS)) {
+            if (cancelled || android.os.SystemClock.uptimeMillis() - start > 180_000) {
+                runCatching { c.cancelProcess() }
+                done.await(3, TimeUnit.SECONDS)
+                break
+            }
+        }
+        val out = synchronized(acc) { acc.toString() }
+        error?.let { if (out.isEmpty() && !cancelled) throw it }
+        return out.trim()
+    }
+
+    override fun close() {
+        runCatching { conv?.close() }
+        conv = null
+        runCatching { engine?.close() }
+        engine = null
+    }
+
+    companion object {
+        private const val TAG = "Brain"
+
+        fun systemPrompt(ctx: Context): String {
+            val now = SimpleDateFormat("yyyy年M月d日 EEEE HH:mm", Locale.TAIWAN).format(Date())
+            val sb = StringBuilder()
+            sb.append("你是「${Prefs.name(ctx)}」，使用者手機裡的離線個人助理，完全在手機上執行、不連網。\n")
+            sb.append("個性與說話方式：${Prefs.persona(ctx)}\n")
+            sb.append("一律用台灣繁體中文回答（使用者用其他語言時可以跟著用），簡潔、口語，手機螢幕小，除非使用者要求，否則不要長篇大論。\n")
+            sb.append("你不能上網，遇到需要最新消息（新聞、天氣、股價）的問題要老實說你無法查詢。\n")
+            sb.append("現在時間：$now\n")
+            val mem = Memory.of(ctx).all()
+            if (mem.isNotEmpty()) {
+                sb.append("\n你記得關於使用者的事（自然地運用，不要每次都提起）：\n")
+                mem.forEach { sb.append("- ").append(it).append('\n') }
+            }
+            sb.append('\n').append(Actions.GUIDE.trim()).append('\n')
+            val recent = ChatLog.load(ctx).takeLast(6)
+            if (recent.isNotEmpty()) {
+                sb.append("\n上次聊到的內容（參考用）：\n")
+                for (m in recent) {
+                    sb.append(if (m.fromUser) "使用者：" else "你：").append(m.text.take(150).replace('\n', ' ')).append('\n')
+                }
+            }
+            return sb.toString()
+        }
+    }
+}

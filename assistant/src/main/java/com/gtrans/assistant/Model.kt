@@ -1,0 +1,142 @@
+package com.gtrans.assistant
+
+import android.app.DownloadManager
+import android.content.Context
+import android.net.Uri
+import java.io.File
+
+/** 助理用的 AI 模型（只放一個，Gemma 4 12B；手機載不動才改用 E4B）。 */
+enum class AiModel(
+    val id: String,
+    val label: String,
+    val fileName: String,
+    val url: String,
+    val minBytes: Long,
+    val sizeText: String,
+) {
+    G12B(
+        id = "g12b",
+        label = "Gemma 4 12B（最聰明，會看圖、聽聲音）",
+        fileName = "gemma-4-12B-it.litertlm",
+        url = "https://huggingface.co/litert-community/gemma-4-12B-it-litert-lm/resolve/main/gemma-4-12B-it.litertlm",
+        minBytes = 5_000_000_000L,
+        sizeText = "約 6.9 GB",
+    ),
+    E4B(
+        id = "e4b",
+        label = "Gemma 4 E4B（備用：較快較穩，會看圖、聽聲音）",
+        fileName = "gemma-4-E4B-it.litertlm",
+        url = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm",
+        minBytes = 2_000_000_000L,
+        sizeText = "約 3.7 GB",
+    );
+
+    fun file(ctx: Context): File = File(dir(ctx), fileName)
+    fun partFile(ctx: Context): File = File(dir(ctx), "$fileName.part")
+
+    companion object {
+        fun byId(id: String?): AiModel = entries.firstOrNull { it.id == id } ?: G12B
+        fun dir(ctx: Context): File =
+            File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "models").also { it.mkdirs() }
+    }
+}
+
+object Prefs {
+    private fun sp(ctx: Context) = ctx.getSharedPreferences("assistant", Context.MODE_PRIVATE)
+
+    fun model(ctx: Context): AiModel = AiModel.byId(sp(ctx).getString("model", null))
+    fun setModel(ctx: Context, m: AiModel) = sp(ctx).edit().putString("model", m.id).apply()
+
+    /** 助理的名字 */
+    fun name(ctx: Context): String = sp(ctx).getString("name", "小助")?.ifBlank { "小助" } ?: "小助"
+    fun setName(ctx: Context, s: String) = sp(ctx).edit().putString("name", s.trim()).apply()
+
+    /** 個性、說話方式（使用者自己寫） */
+    fun persona(ctx: Context): String = sp(ctx).getString("persona", DEFAULT_PERSONA) ?: DEFAULT_PERSONA
+    fun setPersona(ctx: Context, s: String) = sp(ctx).edit().putString("persona", s.trim()).apply()
+
+    /** 回答完自動唸出來 */
+    fun speak(ctx: Context): Boolean = sp(ctx).getBoolean("speak", false)
+    fun setSpeak(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("speak", v).apply()
+
+    fun downloadId(ctx: Context, m: AiModel): Long = sp(ctx).getLong("dl_${m.id}", -1L)
+    fun setDownloadId(ctx: Context, m: AiModel, id: Long) = sp(ctx).edit().putLong("dl_${m.id}", id).apply()
+
+    /** 上次載入失敗的原因（用來提示改用備用模型） */
+    fun loadError(ctx: Context, m: AiModel): String? = sp(ctx).getString("err_${m.id}", null)
+    fun setLoadError(ctx: Context, m: AiModel, s: String?) = sp(ctx).edit().putString("err_${m.id}", s).apply()
+
+    // 自動練功
+    fun tapGapMs(ctx: Context): Int = sp(ctx).getInt("tap_gap", 600)
+    fun setTapGapMs(ctx: Context, v: Int) = sp(ctx).edit().putInt("tap_gap", v).apply()
+    fun holdMs(ctx: Context): Int = sp(ctx).getInt("hold_ms", 1500)
+    fun setHoldMs(ctx: Context, v: Int) = sp(ctx).edit().putInt("hold_ms", v).apply()
+    fun points(ctx: Context): String = sp(ctx).getString("points", "") ?: ""
+    fun setPoints(ctx: Context, s: String) = sp(ctx).edit().putString("points", s).apply()
+
+    const val DEFAULT_PERSONA = "親切、有耐心，說話簡單直接，像朋友一樣。"
+}
+
+/** 用系統下載管理員下載模型（背景下載、斷線續傳）。 */
+object ModelStore {
+    data class Progress(val running: Boolean, val failed: Boolean, val done: Long, val total: Long)
+
+    fun isReady(ctx: Context, m: AiModel): Boolean = m.file(ctx).let { it.exists() && it.length() >= m.minBytes }
+
+    fun start(ctx: Context, m: AiModel) {
+        val dm = ctx.getSystemService(DownloadManager::class.java)!!
+        val old = Prefs.downloadId(ctx, m)
+        if (old != -1L) dm.remove(old)
+        m.partFile(ctx).delete()
+        val req = DownloadManager.Request(Uri.parse(m.url))
+            .setTitle("離線助理模型：${m.name}")
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationUri(Uri.fromFile(m.partFile(ctx)))
+            .setAllowedOverMetered(true)
+            .setAllowedOverRoaming(true)
+        Prefs.setDownloadId(ctx, m, dm.enqueue(req))
+        Prefs.setLoadError(ctx, m, null)
+    }
+
+    fun delete(ctx: Context, m: AiModel) {
+        val dm = ctx.getSystemService(DownloadManager::class.java)!!
+        val id = Prefs.downloadId(ctx, m)
+        if (id != -1L) dm.remove(id)
+        Prefs.setDownloadId(ctx, m, -1L)
+        m.file(ctx).delete()
+        m.partFile(ctx).delete()
+        Prefs.setLoadError(ctx, m, null)
+    }
+
+    /** 查進度；下載完成時把 .part 改名。沒有在下載回傳 null。 */
+    fun poll(ctx: Context, m: AiModel): Progress? {
+        val id = Prefs.downloadId(ctx, m)
+        if (id == -1L) return null
+        val dm = ctx.getSystemService(DownloadManager::class.java)!!
+        dm.query(DownloadManager.Query().setFilterById(id)).use { c ->
+            if (!c.moveToFirst()) {
+                Prefs.setDownloadId(ctx, m, -1L)
+                return null
+            }
+            val status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+            val d = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+            val t = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+            return when (status) {
+                DownloadManager.STATUS_SUCCESSFUL -> {
+                    val part = m.partFile(ctx)
+                    val dst = m.file(ctx)
+                    dst.delete()
+                    if (!part.renameTo(dst)) part.copyTo(dst, overwrite = true).also { part.delete() }
+                    Prefs.setDownloadId(ctx, m, -1L)
+                    null
+                }
+                DownloadManager.STATUS_FAILED -> {
+                    Prefs.setDownloadId(ctx, m, -1L)
+                    dm.remove(id)
+                    Progress(running = false, failed = true, done = 0, total = 0)
+                }
+                else -> Progress(running = true, failed = false, done = d, total = t)
+            }
+        }
+    }
+}

@@ -23,10 +23,12 @@ jobs:
           gradle-version: "8.14.3"
 
       - name: Build
-        run: gradle assembleRelease --stacktrace
+        run: gradle :app:assembleRelease :assistant:assembleRelease --stacktrace
 
       - name: Rename APK
-        run: cp app/build/outputs/apk/release/*.apk GameTranslator.apk
+        run: |
+          cp app/build/outputs/apk/release/*.apk GameTranslator.apk
+          cp assistant/build/outputs/apk/release/*.apk OfflineAssistant.apk
 
       - uses: actions/upload-artifact@v4
         with:
@@ -42,3 +44,12 @@ jobs:
           body: 手機打開這頁，點下面的 GameTranslator.apk 下載安裝。
           files: GameTranslator.apk
           make_latest: true
+
+      - name: Publish assistant APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: assistant-latest
+          name: 離線助理（最新版）
+          body: 手機打開這頁，點下面的 OfflineAssistant.apk 下載安裝。
+          files: OfflineAssistant.apk
+          make_latest: false

@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "GameTranslator"
 include(":app")
+include(":assistant")

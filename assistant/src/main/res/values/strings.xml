@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">離線助理</string>
+    <string name="a11y_label">離線助理・自動練功</string>
+    <string name="a11y_desc">只在你按「開始練功」時，照你設定的位置自動點螢幕，幫你在單機遊戲裡練功。不會讀取或傳送任何資料。</string>
+</resources>
