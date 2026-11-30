@@ -1,34 +1,18 @@
-name: Probe inkling
+name: Probe mtmd
 on: push
 jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: llama.cpp support
-        run: |
+      - run: |
           git clone -q --depth 1 https://github.com/ggml-org/llama.cpp lc
-          cd lc && git log -1 --format="%h %ad"
-          grep -rn -i "inkling" src/llama-arch.cpp | head -5
-          grep -n "llama_chat_apply_template\|llama_memory_seq_rm\|llama_memory_clear\|llama_model_chat_template\|llama_batch_get_one\|llama_tokenize(" include/llama.h | head -20
-          grep -rn -i "inkling" src/llama-chat.cpp | head -10
-      - name: template
-        run: |
-          pip -q install gguf
-          curl -sL -r 0-41943039 -o head.gguf https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF/resolve/main/Inkling-2-Mini-GSQ-RCO-Q2_K_XL.gguf
-          ls -la head.gguf
-          python3 - <<'PY'
-          import struct
-          f=open('head.gguf','rb'); d=f.read()
-          i=d.find(b'tokenizer.chat_template')
-          print('found at',i)
-          if i>0:
-              j=i+len(b'tokenizer.chat_template')
-              t=struct.unpack('<I',d[j:j+4])[0]; ln=struct.unpack('<Q',d[j+4:j+12])[0]
-              print(ln); open('/tmp/t.txt','w').write(d[j+12:j+12+ln].decode('utf8','replace'))
-          for k in [b'general.architecture']:
-              i=d.find(k); j=i+len(k); ln=struct.unpack('<Q',d[j+4:j+12])[0]; print(k, d[j+12:j+12+ln])
-          PY
-      - name: show
-        run: |
-          tail -c 1500 /tmp/t.txt
-          cd lc && grep -n -i "inkling\|message_user\|message_model" src/llama-chat.cpp | head
+          cd lc
+          echo "=== CMake"; cat tools/mtmd/CMakeLists.txt
+          echo "=== tools CMake"; cat tools/CMakeLists.txt | head -50
+          echo "=== mtmd.h"; grep -n "MTMD_API" tools/mtmd/mtmd.h | head -60
+          echo "=== helper"; grep -n "MTMD_API" tools/mtmd/mtmd-helper.h | head -30
+          echo "=== params"; sed -n '/struct mtmd_context_params {/,/};/p' tools/mtmd/mtmd.h
+          echo "=== input_text"; sed -n '/struct mtmd_input_text {/,/};/p' tools/mtmd/mtmd.h
+          echo "=== inkling in mtmd"; grep -rn -i "inkling" tools/mtmd/*.cpp tools/mtmd/models/*.cpp 2>/dev/null | head -20
+      - run: |
+          curl -s "https://huggingface.co/api/models/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF/tree/main" | python3 -c "import sys,json;[print(f['path'],f.get('size')) for f in json.load(sys.stdin)]"
