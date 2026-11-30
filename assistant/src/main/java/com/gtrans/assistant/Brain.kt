@@ -36,6 +36,8 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
         private set
 
     @Volatile private var cancelled = false
+    /** 按過「停止」後，這段對話在引擎裡會卡在「已取消」，要換一段新的 */
+    @Volatile private var needReset = false
 
     fun load() {
         val path = model.file(ctx).absolutePath
@@ -101,6 +103,7 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
      * 回傳完整回答；被中止回傳目前為止的內容。
      */
     fun ask(text: String, image: ByteArray?, audio: ByteArray?, onPartial: (String) -> Unit): String {
+        if (needReset || conv == null) { needReset = false; newConversation() }
         val c = conv ?: throw IllegalStateException("模型還沒載入")
         val parts = ArrayList<Content>()
         if (image != null) {
@@ -112,7 +115,16 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
             parts.add(Content.AudioBytes(audio))
         }
         parts.add(Content.Text(text))
-        return run(c, parts, onPartial)
+        return try {
+            run(c, parts, onPartial)
+        } catch (t: Throwable) {
+            // 對話卡在「已取消」：換一段新對話再試一次
+            if (t.message?.contains("cancel", ignoreCase = true) == true) {
+                newConversation()
+                val c2 = conv ?: throw t
+                run(c2, parts, onPartial)
+            } else throw t
+        }
     }
 
     /**
@@ -167,6 +179,7 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
         while (!done.await(50, TimeUnit.MILLISECONDS)) {
             if (cancelled || android.os.SystemClock.uptimeMillis() - start > 180_000) {
                 runCatching { c.cancelProcess() }
+                needReset = true
                 done.await(3, TimeUnit.SECONDS)
                 break
             }
