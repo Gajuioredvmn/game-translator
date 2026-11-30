@@ -246,6 +246,16 @@ class MainActivity : Activity() {
         }
         if (busy) return
         speaker.stop()
+        // 常用指令（打電話、打 LINE、傳 LINE）直接做，不用等 AI
+        if (audio == null && image == null) {
+            val quick = QuickIntent.run(this, text)
+            if (quick != null) {
+                val u = ChatMsg(true, text); messages.add(u); addBubble(u)
+                val r = ChatMsg(false, quick); messages.add(r); addBubble(r)
+                scrollDown(); ChatLog.save(this, messages)
+                return
+            }
+        }
         val userMsg = ChatMsg(true, if (audio != null) "🎤 語音訊息" else text, imagePath, audio != null)
         messages.add(userMsg)
         addBubble(userMsg)

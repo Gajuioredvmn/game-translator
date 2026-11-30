@@ -455,6 +455,39 @@ class AutoPlayService : AccessibilityService() {
         return true
     }
 
+    /** 找畫面上文字或說明符合的元件（回傳可以點的那一層） */
+    fun findNode(pattern: Regex, exclude: AccessibilityNodeInfo? = null): AccessibilityNodeInfo? {
+        val root = runCatching { rootInActiveWindow }.getOrNull() ?: return null
+        var hit: AccessibilityNodeInfo? = null
+        fun walk(n: AccessibilityNodeInfo) {
+            if (hit != null || !n.isVisibleToUser) return
+            val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+            if (t.isNotEmpty() && pattern.containsMatchIn(t) && !n.isEditable && n != exclude) {
+                var c: AccessibilityNodeInfo? = n
+                while (c != null && !c.isClickable) c = c.parent
+                hit = c ?: n
+                return
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it) }
+        }
+        walk(root)
+        return hit
+    }
+
+    /** 目前畫面上可以輸入的框 */
+    fun findEditable(): AccessibilityNodeInfo? {
+        val root = runCatching { rootInActiveWindow }.getOrNull() ?: return null
+        root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }?.let { return it }
+        var hit: AccessibilityNodeInfo? = null
+        fun walk(n: AccessibilityNodeInfo) {
+            if (hit != null) return
+            if (n.isEditable && n.isVisibleToUser) { hit = n; return }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it) }
+        }
+        walk(root)
+        return hit
+    }
+
     /** 直接模擬手指點元件中間（有些 App 的按鈕不吃無障礙點擊） */
     fun tapNode(n: AccessibilityNodeInfo): Boolean {
         val r = Rect(); n.getBoundsInScreen(r)

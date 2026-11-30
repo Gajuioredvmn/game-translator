@@ -44,6 +44,7 @@ class WakeService : Service() {
     /** 連續沒聽到東西的次數（用來判斷辨識是不是壞了） */
     private var emptyStreak = 0
     private var everHeard = false
+    private var heardSound = false
 
     /** 狀態給 App 畫面顯示 */
     private fun status(s: String) { main.post { onStatus?.invoke(s) } }
@@ -173,7 +174,7 @@ class WakeService : Service() {
                 errorStreak = 0; speechStart = android.os.SystemClock.uptimeMillis()
                 status(if (conversing) "👂 在聽，直接說話" else "👂 等你叫「${Prefs.name(this@WakeService)}」")
             }
-            override fun onBeginningOfSpeech() { speechStart = android.os.SystemClock.uptimeMillis() - 300; status("🗣️ 聽到聲音…") }
+            override fun onBeginningOfSpeech() { heardSound = true; speechStart = android.os.SystemClock.uptimeMillis() - 300; status("🗣️ 聽到聲音…") }
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() { speechEnd = android.os.SystemClock.uptimeMillis() }
@@ -228,6 +229,13 @@ class WakeService : Service() {
                     }
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> updateNote("沒有麥克風權限，請打開 App 允許")
                     SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                        // 聲紋鎖自己也在錄音，會跟辨識搶麥克風：一直沒聽到聲音就關掉聲紋鎖
+                        if (ring != null && !heardSound && emptyStreak >= 2) {
+                            ring?.stop(); ring = null
+                            Prefs.setVoiceLock(this@WakeService, false)
+                            status("聲紋鎖跟語音辨識搶麥克風，已自動關閉聲紋鎖")
+                            updateNote("聲紋鎖跟語音辨識搶麥克風，已自動關閉")
+                        }
                         // 離線辨識一直聽不出字（常見於沒裝中文）：改用手機預設辨識
                         if (++emptyStreak >= 6 && !everHeard && switchToStandard()) return
                         status(if (conversing) "👂 在聽，直接說話" else "👂 等你叫「${Prefs.name(this@WakeService)}」")
@@ -381,6 +389,12 @@ class WakeService : Service() {
         if (Agent.running) {
             if (Regex("停|取消|算了").containsMatchIn(cmd)) { Agent.stop(); say("好，停下來了") }
             else say("我正在幫你操作，說「停止」可以中斷")
+            return
+        }
+        // 常用指令直接做
+        QuickIntent.run(this, cmd)?.let { q ->
+            val log = ChatLog.load(this); log.add(ChatMsg(true, "🎙️ $cmd")); log.add(ChatMsg(false, q)); ChatLog.save(this, log)
+            say(q.replace(Regex("^\\W+"), ""))
             return
         }
         if (Assistant.brain == null) { say("模型還沒準備好"); return }
