@@ -330,11 +330,29 @@ object Painter {
 
 /** 無障礙權限沒開：直接帶使用者去開，並說明常見的卡關原因 */
 object A11y {
+    /** 系統設定裡是否勾了我們的服務（不代表服務真的在跑） */
+    fun switchedOn(ctx: Context): Boolean {
+        val list = android.provider.Settings.Secure.getString(ctx.contentResolver,
+            android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+        return list.split(':').any { it.startsWith(ctx.packageName + "/") }
+    }
+
+    /** 說明現在的狀態：開著在跑／開關開了但服務沒在跑／沒開 */
+    fun status(ctx: Context): String = when {
+        AutoPlayService.instance != null -> "✅ 無障礙權限已開啟（AI 練功與代為操控）"
+        switchedOn(ctx) -> "⚠️ 無障礙開關是開的，但服務沒在跑（系統把它停掉了）。請到無障礙設定把「離線助理・AI 練功與代為操控」關掉再打開一次。"
+        else -> "⚠️ 無障礙權限目前未開啟。注意：畫面上那顆浮動的小圓鈕只是「快速鍵」，不等於開啟；" +
+            "要進去「離線助理・AI 練功與代為操控」把最上面的「使用」主開關打開（或點一下那顆浮動圓鈕切成開啟）。" +
+            "每次更新 App，系統都會自動關掉它，要再開一次。\n" +
+            "開關是灰色按不了：到 設定 → 應用程式 → 離線助理 → 右上角 ⋮ → 「允許受限制的設定」，再回來開。"
+    }
+
     fun need(ctx: Context): String {
         runCatching {
             ctx.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
-        return "🤖 無障礙權限沒開（每次更新 App，系統都會自動關掉它）。已幫你打開設定：找「離線助理・AI 練功與代為操控」打開。" +
+        if (switchedOn(ctx)) return "🤖 無障礙開關是開的，但服務沒在跑。已幫你打開設定：把「離線助理・AI 練功與代為操控」關掉再打開一次。"
+        return "🤖 無障礙權限沒開（浮動小圓鈕只是快速鍵，要把主開關打開（每次更新 App，系統都會自動關掉它）。已幫你打開設定：找「離線助理・AI 練功與代為操控」打開。" +
             "如果開關是灰色按不了：到 設定 → 應用程式 → 離線助理 → 右上角 ⋮ → 「允許受限制的設定」，再回來開。"
     }
 }
