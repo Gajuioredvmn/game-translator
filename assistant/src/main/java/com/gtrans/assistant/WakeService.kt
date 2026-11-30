@@ -40,9 +40,9 @@ class WakeService : Service() {
     private var errorStreak = 0
 
     /** 聲紋鎖：自己錄音交給辨識，才能比對是不是你 */
-    private var pump: MicPump? = null
-    private var pumpErrors = 0
-    private var pumpBroken = false
+    private var ring: RingRecorder? = null
+    private var speechStart = 0L
+    private var speechEnd = 0L
     /** App 裡按住 🎤 錄音時，先把麥克風讓出來 */
     private var micHeld = false
 
@@ -75,8 +75,8 @@ class WakeService : Service() {
     override fun onDestroy() {
         instance = null
         main.removeCallbacksAndMessages(null)
-        pump?.stop()
-        pump = null
+        ring?.stop()
+        ring = null
         VoicePrint.close()
         runCatching { recognizer?.destroy() }
         recognizer = null
@@ -122,22 +122,26 @@ class WakeService : Service() {
         }
         val r = SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
         r.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) { errorStreak = 0 }
-            override fun onBeginningOfSpeech() {}
+            override fun onReadyForSpeech(params: Bundle?) { errorStreak = 0; speechStart = android.os.SystemClock.uptimeMillis() }
+            override fun onBeginningOfSpeech() { speechStart = android.os.SystemClock.uptimeMillis() - 300 }
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
+            override fun onEndOfSpeech() { speechEnd = android.os.SystemClock.uptimeMillis() }
             override fun onPartialResults(partialResults: Bundle?) {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
 
             override fun onResults(results: Bundle?) {
                 listening = false
-                pumpErrors = 0
-                val audio = pump?.endSession()
+                val end = if (speechEnd > speechStart) speechEnd else android.os.SystemClock.uptimeMillis()
+                val audio = ring?.slice(speechStart, end)
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
                 if (norm(text).isEmpty()) { listenLater(100); return }
                 if (lockActive()) {
                     // 聲紋鎖：不是你的聲音就不理（判斷不了也不理，安全第一）
+                    if (audio != null && RingRecorder.isSilent(audio)) {
+                        updateNote("系統不讓 App 同時錄音，聲紋鎖無法判斷；請到設定關閉「只聽我的聲音」")
+                        listenLater(100); return
+                    }
                     val score = if (audio == null) -1f else runCatching { VoicePrint.score(this@WakeService, audio) }.getOrDefault(-1f)
                     if (score < Prefs.voiceThreshold(this@WakeService)) {
                         Log.i(TAG, "voice rejected score=$score")
@@ -153,15 +157,7 @@ class WakeService : Service() {
 
             override fun onError(error: Int) {
                 listening = false
-                pump?.endSession()
-                if (pump != null && (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_AUDIO ||
-                        error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED || error == SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT)) {
-                    if (++pumpErrors >= 4) {
-                        // 這支手機的語音辨識不接受我們給的聲音：改回一般收音，聲紋鎖就沒辦法判斷 → 一律不理
-                        pump?.stop(); pump = null; pumpBroken = true
-                        updateNote("這支手機的語音辨識不支援聲紋鎖，請到設定關閉「只聽我的聲音」")
-                    }
-                }
+
                 when (error) {
                     SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
                         updateNote("請下載「中文（台灣）」離線語音（已幫你打開下載）")
@@ -200,21 +196,12 @@ class WakeService : Service() {
             return
         }
         val intent = recognizeIntent()
-        if (lockActive() && !pumpBroken) {
-            val p = pump ?: MicPump().takeIf { it.start() }?.also { pump = it }
-            if (p != null) {
-                intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, p.newSession())
-                    .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
-                    .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, android.media.AudioFormat.ENCODING_PCM_16BIT)
-                    .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, Recorder.RATE)
-            }
-        } else if (pump != null) {
-            pump?.stop(); pump = null
-        }
+        // 聲紋鎖：同時自己錄一份來比對
+        if (lockActive()) { if (ring == null) ring = RingRecorder().takeIf { it.start() } }
+        else if (ring != null) { ring?.stop(); ring = null }
         listening = true
         runCatching { r.startListening(intent) }.onFailure {
             listening = false
-            pump?.endSession()
             Log.w(TAG, "startListening", it)
             listenLater(2000)
         }
@@ -224,7 +211,6 @@ class WakeService : Service() {
         paused = true
         main.removeCallbacksAndMessages(LISTEN)
         if (listening) runCatching { recognizer?.cancel() }
-        pump?.endSession()
         listening = false
     }
 
@@ -245,7 +231,7 @@ class WakeService : Service() {
         if (hold) {
             if (listening) runCatching { recognizer?.cancel() }
             listening = false
-            pump?.stop(); pump = null
+            ring?.stop(); ring = null
         } else listenLater(300)
     }
 

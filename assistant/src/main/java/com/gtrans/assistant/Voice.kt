@@ -251,3 +251,80 @@ object SpeechLang {
         }.onFailure { runCatching { r.destroy() }; cb(true, false) }
     }
 }
+
+/**
+ * 跟系統語音辨識「同時」錄音（留最近 12 秒），拿說話那一段來比對聲紋。
+ */
+class RingRecorder {
+    private var rec: AudioRecord? = null
+    private var thread: Thread? = null
+    @Volatile private var running = false
+    private val size = Recorder.RATE * 2 * 12
+    private val ring = ByteArray(size)
+    private var written = 0L
+    private var t0 = 0L
+
+    @SuppressLint("MissingPermission")
+    fun start(): Boolean {
+        if (running) return true
+        val min = AudioRecord.getMinBufferSize(Recorder.RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val r = runCatching {
+            AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, Recorder.RATE,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, Recorder.RATE))
+        }.getOrNull() ?: return false
+        if (r.state != AudioRecord.STATE_INITIALIZED) { r.release(); return false }
+        rec = r
+        running = true
+        r.startRecording()
+        t0 = android.os.SystemClock.uptimeMillis()
+        written = 0
+        thread = Thread {
+            val buf = ByteArray(1600)
+            while (running) {
+                val n = r.read(buf, 0, buf.size)
+                if (n <= 0) continue
+                synchronized(ring) {
+                    for (i in 0 until n) ring[((written + i) % size).toInt()] = buf[i]
+                    written += n
+                }
+            }
+        }.also { it.start() }
+        return true
+    }
+
+    /** 取出某段時間（uptime 毫秒）錄到的聲音 */
+    fun slice(fromMs: Long, toMs: Long): ByteArray? = synchronized(ring) {
+        if (!running) return null
+        val bytesPerMs = Recorder.RATE * 2 / 1000
+        // 以「現在寫到哪裡」推回時間
+        val now = android.os.SystemClock.uptimeMillis()
+        val endByte = written - (now - toMs).coerceAtLeast(0) * bytesPerMs
+        var startByte = written - (now - fromMs).coerceAtLeast(0) * bytesPerMs
+        startByte = maxOf(startByte, written - size, 0)
+        val len = ((endByte - startByte) / 2 * 2).toInt()
+        if (len < Recorder.RATE) return null // 不到 0.5 秒
+        ByteArray(len) { ring[((startByte + it) % size).toInt()] }
+    }
+
+    fun stop() {
+        running = false
+        thread?.join(500)
+        runCatching { rec?.stop() }
+        runCatching { rec?.release() }
+        rec = null
+    }
+
+    companion object {
+        /** 錄到的是不是幾乎無聲（被系統擋掉） */
+        fun isSilent(pcm: ByteArray): Boolean {
+            var peak = 0
+            var i = 0
+            while (i + 1 < pcm.size) {
+                val v = ((pcm[i].toInt() and 0xff) or (pcm[i + 1].toInt() shl 8)).toShort().toInt()
+                peak = maxOf(peak, kotlin.math.abs(v))
+                i += 2
+            }
+            return peak < 200
+        }
+    }
+}
