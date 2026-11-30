@@ -80,7 +80,7 @@ class MainActivity : Activity() {
         Painter.onDone = { m -> messages.add(m); addBubble(m); scrollDown(); ChatLog.save(this, messages); if (convMode) speaker.say("畫好了") }
         SpeechLang.check(this) { ok, _ -> speechReady = ok }
         ensureLoaded()
-        if (!ModelStore.isReady(this, Prefs.model(this)) && settingsView == null) showSettings()
+        if (!ModelStore.isReady(this, Prefs.primary(this)) && settingsView == null) showSettings()
     }
 
     override fun onDestroy() {
@@ -158,7 +158,7 @@ class MainActivity : Activity() {
         micBtn = roundButton("🎤") {}
         setupMic()
         inputRow.addView(micBtn)
-        sendBtn = roundButton("➤") { if (busy) brain?.cancel() else sendText() }
+        sendBtn = roundButton("➤") { if (busy) { brain?.cancel(); Assistant.smart?.cancel() } else sendText() }
         inputRow.addView(sendBtn)
         root.addView(inputRow)
 
@@ -264,9 +264,16 @@ class MainActivity : Activity() {
             }
             append(if (audio != null) "（使用者用語音說了這段話，請聽完後直接回答他。）" else text)
         }
+        val hard = audio == null && Assistant.isHard(this, text)
         worker.execute {
             val result = runCatching {
-                b.ask(prompt, image, audio) { partial ->
+                // 雙模型：難題交給 12B（第一次要等它載入）
+                val use = if (hard) {
+                    if (Assistant.smart == null) main.post { bubble.text = "🧠 換 12B 認真想，第一次要載入一下…"; setStatus("載入 12B 中…") }
+                    Assistant.smartBrain(this) ?: b
+                } else b
+                if (use !== b) main.post { setStatus("12B 思考中…（按 ■ 停止）") }
+                use.ask(prompt, image, audio) { partial ->
                     main.post {
                         bubble.text = Actions.split(partial).first.ifEmpty { "…" }
                         scrollDown()
@@ -659,7 +666,9 @@ class MainActivity : Activity() {
 
     private fun readyText(b: Brain) = buildString {
         append(if (Prefs.web(this@MainActivity)) "可上網查詢" else "離線")
-        append("・${b.model.name}・${b.backendName}")
+        append("・${b.model.name}")
+        if (Prefs.dualActive(this@MainActivity)) append("（難題用 G12B）")
+        append("・${b.backendName}")
         if (b.canSee) append("・看圖")
         if (b.canHear) append("・聽聲音")
     }
@@ -674,8 +683,12 @@ class MainActivity : Activity() {
     }
 
     private fun ensureLoaded() {
-        val m = Prefs.model(this)
-        if (brain != null) { setStatus(readyText(brain!!)); return }
+        val m = Prefs.primary(this)
+        brain?.let { b ->
+            // 剛下載好 E4B、切換成雙模型：換成平常用的模型
+            if (b.model != m && !busy) { unloadBrain { ensureLoaded() }; return }
+            setStatus(readyText(b)); return
+        }
         if (loading) return
         if (!ModelStore.isReady(this, m)) { setStatus("尚未下載模型（到「設定」下載）"); return }
         if (Prefs.loadError(this, m) != null) {
@@ -787,8 +800,18 @@ class MainActivity : Activity() {
         // ---- 模型（每個都可以單獨下載、卸載）----
         section(col, "模型管理")
         note(col, "每個模型都可以單獨下載、刪除。聊天只會用你選的那一個 AI 模型；聲紋模型是給「只聽我的聲音」用的。")
+        col.addView(Switch(this).apply {
+            text = "雙模型：平常用 E4B（反應快），難題自動換 12B"
+            isChecked = Prefs.dual(this@MainActivity)
+            setOnCheckedChangeListener { _, v ->
+                Prefs.setDual(this@MainActivity, v)
+                unloadBrain { ensureLoaded(); showSettings() }
+            }
+        })
+        note(col, if (Prefs.dualActive(this)) "✅ 雙模型啟用中。說「認真想」「仔細分析」「寫程式」或問很長的問題，會自動交給 12B。"
+            else "要兩個 Gemma 都下載好才會啟用雙模型。")
         dlTexts.clear()
-        val active = Prefs.model(this)
+        val active = Prefs.primary(this)
         for (m in AiModel.entries) {
             val box = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL

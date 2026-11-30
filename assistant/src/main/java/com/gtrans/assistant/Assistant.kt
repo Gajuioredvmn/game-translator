@@ -20,6 +20,33 @@ object Assistant {
     private val main = Handler(Looper.getMainLooper())
 
     @Volatile var brain: Brain? = null
+    /** 雙模型時的「認真想」大腦（12B，用到才載入） */
+    @Volatile var smart: Brain? = null
+    @Volatile private var smartFailed = false
+
+    private val HARD = Regex("認真|仔細|詳細|深入|寫程式|程式碼|程式|code|python|javascript|kotlin|分析|比較|規劃|計畫|推理|數學|證明|翻譯|為什麼|怎麼辦|建議", RegexOption.IGNORE_CASE)
+
+    /** 這個問題要不要交給 12B */
+    fun isHard(ctx: Context, text: String): Boolean =
+        Prefs.dualActive(ctx) && !smartFailed && (HARD.containsMatchIn(text) || text.length > 120)
+
+    /** 取得 12B（在 AI 執行緒呼叫；載入失敗就回傳 null，改用平常的） */
+    fun smartBrain(ctx: Context): Brain? {
+        smart?.let { return it }
+        if (smartFailed) return null
+        val app = ctx.applicationContext
+        val sp = app.getSharedPreferences("assistant", Context.MODE_PRIVATE)
+        sp.edit().putString("loading_model", AiModel.G12B.id).commit()
+        val b = Brain(app, AiModel.G12B)
+        val r = runCatching { b.load() }
+        sp.edit().remove("loading_model").commit()
+        return if (r.isSuccess) { smart = b; b } else {
+            runCatching { b.close() }
+            smartFailed = true
+            Prefs.setLoadError(app, AiModel.G12B, r.exceptionOrNull()?.message ?: "載入失敗")
+            null
+        }
+    }
     @Volatile var loading = false
     @Volatile var busy = false
 
@@ -27,7 +54,7 @@ object Assistant {
     fun load(ctx: Context, onDone: (Result<Brain>) -> Unit) {
         val app = ctx.applicationContext
         brain?.let { b -> main.post { onDone(Result.success(b)) }; return }
-        val m = Prefs.model(app)
+        val m = Prefs.primary(app)
         if (loading) return
         if (!ModelStore.isReady(app, m)) { main.post { onDone(Result.failure(IllegalStateException("尚未下載模型"))) }; return }
         Prefs.loadError(app, m)?.let { e -> main.post { onDone(Result.failure(IllegalStateException(e))) }; return }
@@ -49,15 +76,19 @@ object Assistant {
 
     fun unload(then: () -> Unit) {
         val b = brain
+        val s2 = smart
         brain = null
+        smart = null
+        smartFailed = false
         worker.execute {
             runCatching { b?.close() }
+            runCatching { s2?.close() }
             main.post(then)
         }
     }
 
     fun newConversation() {
-        if (!busy) worker.execute { runCatching { brain?.newConversation() } }
+        if (!busy) worker.execute { runCatching { brain?.newConversation() }; runCatching { smart?.newConversation() } }
     }
 
     /** 一回合對話的結果 */

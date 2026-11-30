@@ -71,6 +71,13 @@ object Prefs {
     fun speak(ctx: Context): Boolean = sp(ctx).getBoolean("speak", false)
     fun setSpeak(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("speak", v).apply()
 
+    /** 雙模型：平常用 E4B（快），難題自動換 12B */
+    fun dual(ctx: Context): Boolean = sp(ctx).getBoolean("dual", true)
+    fun setDual(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("dual", v).apply()
+    fun dualActive(ctx: Context): Boolean = dual(ctx) && ModelStore.isReady(ctx, AiModel.E4B) && ModelStore.isReady(ctx, AiModel.G12B)
+    /** 現在平常用的模型 */
+    fun primary(ctx: Context): AiModel = if (dualActive(ctx)) AiModel.E4B else model(ctx)
+
     /** 顯示練功面板 */
     fun panel(ctx: Context): Boolean = sp(ctx).getBoolean("panel", true)
     fun setPanel(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("panel", v).apply()
