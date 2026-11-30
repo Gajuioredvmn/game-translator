@@ -31,9 +31,12 @@ jobs:
           pip -q install typing_extensions numpy Pillow requests pytorch_lightning absl-py safetensors
           curl -sL -o /tmp/sd.ckpt https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-v1-5/resolve/main/v1-5-pruned-emaonly.ckpt
           ls -la /tmp/sd.ckpt
+          set -o pipefail
+          export TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1
           cd /tmp/conv && python3 convert.py --ckpt_path /tmp/sd.ckpt --output_path /tmp/bins 2>&1 | tail -20
           rm /tmp/sd.ckpt
           ls /tmp/bins | head; ls /tmp/bins | wc -l; du -sh /tmp/bins
+          test $(ls /tmp/bins | wc -l) -gt 100
           cd /tmp && tar cf sd15.tar -C /tmp bins && ls -la sd15.tar
           split -b 1900m -d sd15.tar sd15.tar.part && ls -la sd15.tar.part*
       - name: publish
