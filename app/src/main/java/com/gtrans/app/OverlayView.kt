@@ -100,7 +100,13 @@ class OverlayView(ctx: Context) : View(ctx) {
         val rows: List<Rect> = box.lines.ifEmpty { listOf(box.rect) }
         val tokens = TOKEN.findAll(text).map { it.value }.toList()
         val lineH = rows.map { it.height() }.sorted()[rows.size / 2].toFloat()
-        val base = (lineH * 0.95f).coerceIn(10f, 160f)
+        // 字級統一：跟畫面上其他文字的常見大小差不多（文字辨識量到的高度常有誤差，例如把圖示算進去）
+        recordHeight(lineH)
+        val typical = typicalHeight()
+        val h = if (typical > 0f) lineH.coerceIn(typical * 0.85f, typical * 1.15f) else lineH
+        // 絕對上限：不超過螢幕高度的 4.5%，不會變超大蓋到選單
+        val cap = resources.displayMetrics.heightPixels.coerceAtMost(resources.displayMetrics.widthPixels) * 0.045f
+        val base = (h * 0.95f).coerceIn(10f, cap.coerceAtLeast(12f))
         val pitch = if (rows.size > 1) (rows.last().top - rows.first().top).toFloat() / (rows.size - 1) else lineH * 1.35f
 
         val p = TextPaint(basePaint)
@@ -138,6 +144,20 @@ class OverlayView(ctx: Context) : View(ctx) {
         return out
     }
 
+    private val recentHeights = ArrayDeque<Float>()
+
+    private fun recordHeight(h: Float) {
+        recentHeights.addLast(h)
+        while (recentHeights.size > 40) recentHeights.removeFirst()
+    }
+
+    /** 最近看到的文字高度的中位數。 */
+    private fun typicalHeight(): Float {
+        if (recentHeights.size < 3) return 0f
+        val sorted = recentHeights.sorted()
+        return sorted[sorted.size / 2]
+    }
+
     /** 第 i 行的位置；超過英文行數時依行距往下延伸。 */
     private fun rowAt(rows: List<Rect>, i: Int, pitch: Float): Rect {
         if (i < rows.size) return rows[i]
@@ -173,16 +193,11 @@ class OverlayView(ctx: Context) : View(ctx) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (items.isEmpty()) return
-        val now = SystemClock.uptimeMillis()
-        var animating = false
         getLocationOnScreen(loc)
         canvas.save()
         canvas.translate(-loc[0].toFloat(), -loc[1].toFloat())
         for (it in items) {
-            // 淡入：底框很快地浮現，不會「啪」一下跳出來
-            val a = ((now - (appearAt[it.key] ?: now)).toFloat() / FADE_MS).coerceIn(0f, 1f)
-            if (a < 1f) animating = true
-            val layer = if (a < 1f) canvas.saveLayerAlpha(it.rect, (a * 255).toInt()) else -1
+            val layer = -1
 
             val tex = it.tex
             if (tex != null && !tex.isRecycled) {
@@ -193,22 +208,11 @@ class OverlayView(ctx: Context) : View(ctx) {
                 canvas.drawRect(it.rect, bgPaint)
             }
 
-            // 打字機效果：中文一個字一個字出現
-            val start = textStartAt[it.key]
-            if (start != null && it.len > 0) {
-                var remain = (((now - start) * CHARS_PER_SEC) / 1000L).toInt().coerceIn(0, it.len)
-                if (remain < it.len) animating = true
-                for (line in it.lines) {
-                    if (remain <= 0) break
-                    val k = min(remain, line.text.length)
-                    canvas.drawText(line.text, 0, k, line.x, line.baseline, line.paint)
-                    remain -= k
-                }
-            }
+            // 中文翻好就整句直接出現（不做打字機、淡入效果，減少畫面閃動）
+            for (line in it.lines) canvas.drawText(line.text, line.x, line.baseline, line.paint)
             if (layer >= 0) canvas.restoreToCount(layer)
         }
         canvas.restore()
-        if (animating) postInvalidateOnAnimation()
     }
 
     companion object {

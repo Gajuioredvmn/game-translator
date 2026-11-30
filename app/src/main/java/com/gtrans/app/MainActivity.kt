@@ -26,6 +26,7 @@ class MainActivity : Activity() {
     private lateinit var modelStatus: TextView
     private lateinit var serviceStatus: TextView
     private val modelButtons = LinkedHashMap<ModelChoice, Button>()
+    private val deleteButtons = HashMap<ModelChoice, Button>()
     private lateinit var glossary: EditText
     private val handler = Handler(Looper.getMainLooper())
 
@@ -62,9 +63,15 @@ class MainActivity : Activity() {
         modelStatus = note("")
         root.addView(modelStatus)
         for (m in ModelChoice.entries) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             val b = button(m.label) { onModelClick(m) }
             modelButtons[m] = b
-            root.addView(b)
+            row.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            // 已下載的模型可以單獨刪除，釋放空間
+            val del = button("刪除") { confirmDelete(m) }
+            deleteButtons[m] = del
+            row.addView(del, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            root.addView(row)
         }
         root.addView(note("建議用 Wi-Fi 下載。下載完會自動設為使用中；兩個都下載的話，按一下就能切換。"))
 
@@ -83,6 +90,13 @@ class MainActivity : Activity() {
         ))
         root.addView(button("應用程式資訊") {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        })
+
+        root.addView(android.widget.Switch(this).apply {
+            text = "所有 App 都翻譯（預設只翻遊戲；如果你的遊戲沒被翻到再打開）"
+            isChecked = Prefs.allApps(this@MainActivity)
+            setPadding(0, dp(12), 0, dp(4))
+            setOnCheckedChangeListener { _, v -> Prefs.setAllApps(this@MainActivity, v) }
         })
 
         // 3. 詞彙表
@@ -154,11 +168,29 @@ class MainActivity : Activity() {
         handler.post(poll)
     }
 
+    private fun confirmDelete(m: ModelChoice) {
+        android.app.AlertDialog.Builder(this)
+            .setMessage("要刪除 ${m.shortName} 嗎？之後要用需要重新下載。")
+            .setPositiveButton("刪除") { _, _ ->
+                ModelStore.delete(this, m)
+                if (Prefs.activeModel(this) == m) {
+                    ModelChoice.entries.firstOrNull { it != m && ModelStore.isReady(this, it) }?.let { Prefs.setActiveModel(this, it) }
+                }
+                Toast.makeText(this, "已刪除 ${m.shortName}", Toast.LENGTH_SHORT).show()
+                refresh()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
     /** 更新畫面；回傳是否還有模型在下載。 */
     private fun refresh(): Boolean {
         var downloading = false
         val active = Prefs.activeModel(this)
         val lines = ArrayList<String>()
+        for ((m, d) in deleteButtons) {
+            d.visibility = if (ModelStore.isReady(this, m)) View.VISIBLE else View.GONE
+        }
         for ((m, b) in modelButtons) {
             val p = ModelStore.poll(this, m)
             val ready = ModelStore.isReady(this, m)

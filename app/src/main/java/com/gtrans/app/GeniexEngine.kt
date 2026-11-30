@@ -100,6 +100,18 @@ object GeniexStore {
         }
     }
 
+    fun remove(ctx: Context, m: ModelChoice) {
+        val name = m.geniexName ?: return
+        Prefs.setGeniexReady(ctx, m, false)
+        val app = ctx.applicationContext
+        scope.launch {
+            runCatching {
+                ensureSdk(app)
+                ModelManagerWrapper.remove(name)
+            }.onFailure { Log.w(TAG, "remove", it) }
+        }
+    }
+
     private const val TAG = "GeniexStore"
     /** 高通伺服器上沒有這個晶片名稱的模型 */
     private const val CHIPSET_UNAVAILABLE = -100015

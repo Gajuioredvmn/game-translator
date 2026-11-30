@@ -34,6 +34,10 @@ data class TextBox(
 class TextDetector {
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
+    /** 上一次辨識時，畫面文字中中文字所佔的比例 */
+    @Volatile var lastCjkRatio = 0f
+        private set
+
     private class Raw(
         val text: String,
         val rect: Rect,
@@ -51,6 +55,10 @@ class TextDetector {
     fun detect(bmp: Bitmap, bounds: Rect): List<TextBox> {
         val result = Tasks.await(recognizer.process(InputImage.fromBitmap(bmp, 0)), 5, TimeUnit.SECONDS)
         val raws = ArrayList<Raw>()
+        val all = result.text
+        val cjk = all.count { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HAN }
+        val letters = all.count { it.isLetter() }
+        lastCjkRatio = if (letters > 20) cjk.toFloat() / letters else 0f
         for (block in result.textBlocks) {
             val bb = block.boundingBox ?: continue
             val lines = block.lines
@@ -88,7 +96,8 @@ class TextDetector {
             if (r.rect.height() < 8 || r.rect.width() < 8) continue
             val colors = ColorSampler.sample(bmp, Rect(r.rect).apply { inset(-2, -2) })
             // 蓋的範圍比字稍大一點，邊緣用還原的背景接上
-            val pad = maxOf(3, (r.lineHeight * 0.2f).toInt())
+            // 蓋的範圍往外多留一點，英文邊緣才不會漏出來
+            val pad = maxOf(5, (r.lineHeight * 0.35f).toInt())
             val patch = Rect(r.rect).apply {
                 inset(-pad, -pad)
                 intersect(0, 0, bmp.width, bmp.height)

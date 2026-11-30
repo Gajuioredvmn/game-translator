@@ -128,6 +128,10 @@ object Prefs {
     fun activeModel(ctx: Context): ModelChoice = ModelChoice.byId(sp(ctx).getString("model", null))
     fun setActiveModel(ctx: Context, m: ModelChoice) = sp(ctx).edit().putString("model", m.id).apply()
 
+    /** true = 所有 App 都翻譯；false（預設）= 只翻系統標記為遊戲的 App */
+    fun allApps(ctx: Context): Boolean = sp(ctx).getBoolean("all_apps", false)
+    fun setAllApps(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("all_apps", v).apply()
+
     fun glossaryText(ctx: Context): String = sp(ctx).getString("glossary", "") ?: ""
     fun setGlossaryText(ctx: Context, s: String) = sp(ctx).edit().putString("glossary", s).apply()
 
@@ -163,6 +167,18 @@ object Prefs {
 object ModelStore {
 
     data class Progress(val running: Boolean, val failed: Boolean, val done: Long, val total: Long)
+
+    /** 刪除已下載的模型（釋放空間）。 */
+    fun delete(ctx: Context, m: ModelChoice) {
+        if (m.isGeniex) {
+            GeniexStore.remove(ctx, m)
+        } else {
+            for (f in m.files) {
+                m.fileOf(ctx, f.name).delete()
+                m.partFile(ctx, f).delete()
+            }
+        }
+    }
 
     fun isReady(ctx: Context, m: ModelChoice): Boolean =
         if (m.isGeniex) Prefs.geniexReady(ctx, m) else m.file(ctx).let { it.exists() && it.length() >= m.minBytes } &&

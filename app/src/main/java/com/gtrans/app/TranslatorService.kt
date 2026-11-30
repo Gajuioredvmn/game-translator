@@ -103,6 +103,7 @@ class TranslatorService : AccessibilityService() {
                 modelReady = true
                 toast("翻譯已啟動（${model.shortName}・${tr.backendName}）")
                 ocrExecutor?.execute { lastSig = null; rerender() }
+                translateLoop()
             } catch (t: Throwable) {
                 Log.e(TAG, "load failed", t)
                 toast("模型載入失敗：${t.message}")
@@ -210,7 +211,23 @@ class TranslatorService : AccessibilityService() {
         val r = Rect()
         w.getBoundsInScreen(r)
         val pkg = try { w.root?.packageName?.toString() } catch (t: Throwable) { null }
-        return Target(w.id, r, pkg == packageName)
+        // 只翻遊戲：不是遊戲的 App（例如聊天、瀏覽器）一律不碰，除非使用者在設定裡打開「所有 App」
+        val skip = pkg == packageName || (pkg != null && !Prefs.allApps(this) && !isGame(pkg))
+        return Target(w.id, r, skip)
+    }
+
+    private val gameCache = HashMap<String, Boolean>()
+
+    /** Android 系統標記為「遊戲」的 App。 */
+    private fun isGame(pkg: String): Boolean = gameCache.getOrPut(pkg) {
+        try {
+            val ai = packageManager.getApplicationInfo(pkg, 0)
+            @Suppress("DEPRECATION")
+            ai.category == android.content.pm.ApplicationInfo.CATEGORY_GAME ||
+                (ai.flags and android.content.pm.ApplicationInfo.FLAG_IS_GAME) != 0
+        } catch (t: Throwable) {
+            false
+        }
     }
 
     private fun capture() {
@@ -423,6 +440,11 @@ class TranslatorService : AccessibilityService() {
         lastOcrAt = now
 
         val boxes = detector?.detect(bmp, area) ?: return
+        // 畫面上大部分是中文（例如已經是中文介面）→ 不翻，避免亂蓋
+        if ((detector?.lastCjkRatio ?: 0f) > 0.5f) {
+            clearAll()
+            return
+        }
         refresh(boxes, keepCovered = !clean)
     }
 
@@ -462,7 +484,7 @@ class TranslatorService : AccessibilityService() {
             // （遊戲是整段一次出現，不用等打字效果；萬一英文又變了，舊的會中途停掉換新的）
             val partialKey = partials.keys.firstOrNull { TextUtil.similar(it, b.key) }
             if (partialKey != null) {
-                shown.add(Shown(box, partials[partialKey] ?: "", done = false, estLen = estimateLen(b.key)))
+                if (stable) shown.add(Shown(box, "", done = false, estLen = estimateLen(b.key)))
                 continue
             }
             if (prev != null && prev.done) {
@@ -471,9 +493,10 @@ class TranslatorService : AccessibilityService() {
             }
             // 第一次看到就先開始翻（搶時間）；如果英文還在變，會自動丟掉重翻，畫面上不會出現翻錯的字
             if (modelReady) {
+                // 第一次看到就先開始翻（搶時間），但畫面上先不動
                 if (pending.add(b.key)) requestTranslate(b.key)
-                // 英文一被看到就先用原本的底色蓋掉（不等翻譯開始），玩家看不到英文閃過
-                shown.add(Shown(box, "", done = false, estLen = estimateLen(b.key)))
+                // 英文停在同一個位置、連續兩次都一樣（不是正在展開／移動／跑字的視窗）才蓋上去，減少閃爍
+                if (stable) shown.add(Shown(box, "", done = false, estLen = estimateLen(b.key)))
             }
         }
         // 這次沒辨識到、但同位置也沒有新文字的：先保留一次，避免偶爾漏認就閃
@@ -502,30 +525,37 @@ class TranslatorService : AccessibilityService() {
         refresh(boxes, ocr = false)
     }
 
+    private class Job(val key: String, val seq: Long)
+
+    /** 翻譯排隊：字多的（對話）優先，選單小字排後面 */
+    private val jobs = java.util.concurrent.PriorityBlockingQueue<Job>(32,
+        compareByDescending<Job> { it.key.length }.thenBy { it.seq })
+    private var jobSeq = 0L
+
     private fun requestTranslate(key: String) {
-        val ex = llmExecutor ?: return
-        try {
-            ex.execute {
-                try {
-                    val wanted = { wantedKeys.any { TextUtil.similar(it, key) } }
-                    // 排隊期間英文已經換掉了就不用翻
-                    if (!wanted()) return@execute
-                    val tr = translator ?: return@execute
-                    partials[key] = ""
-                    tr.translate(key, Prefs.glossary(this), wanted) { partial ->
-                        partials[key] = partial
-                        ocrExecutor?.execute { rerender() }
-                    }
-                } catch (t: Throwable) {
-                    Log.w(TAG, "translate", t)
-                } finally {
-                    partials.remove(key)
-                    pending.remove(key)
-                    runCatching { ocrExecutor?.execute { rerender() } }
-                }
+        jobs.add(Job(key, jobSeq++))
+    }
+
+    /** 模型載入後在翻譯執行緒上一直跑：每次拿最優先的一句來翻。 */
+    private fun translateLoop() {
+        while (running) {
+            val job = try { jobs.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (e: InterruptedException) { null }
+                ?: continue
+            val key = job.key
+            try {
+                val wanted = { wantedKeys.any { TextUtil.similar(it, key) } }
+                // 排隊期間英文已經換掉了就不用翻
+                if (!wanted()) continue
+                val tr = translator ?: continue
+                partials[key] = ""
+                tr.translate(key, Prefs.glossary(this), wanted)
+            } catch (t: Throwable) {
+                Log.w(TAG, "translate", t)
+            } finally {
+                partials.remove(key)
+                pending.remove(key)
+                runCatching { ocrExecutor?.execute { rerender() } }
             }
-        } catch (t: Throwable) {
-            pending.remove(key)
         }
     }
 
