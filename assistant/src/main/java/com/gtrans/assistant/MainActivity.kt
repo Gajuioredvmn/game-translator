@@ -29,6 +29,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -873,6 +874,25 @@ class MainActivity : Activity() {
         val smartName = if (Prefs.smartModel(this) == AiModel.INKLING) "Inkling 2 Mini" else "12B"
         note(col, if (Prefs.dualActive(this)) "✅ 雙模型啟用中。說「認真想」「仔細分析」「寫程式」或問很長的問題，會自動交給 $smartName。"
             else "要 E4B 和 $smartName 都下載好才會啟用雙模型。")
+        run {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            row.addView(TextView(this).apply { text = "文字冒險主持："; textSize = 14f })
+            val cur = Adventure.gm(this)
+            val opts = listOf<Pair<String, AiModel?>>("平常的大腦" to null, "Wayfarer" to AiModel.WAYFARER, "中文角色扮演" to AiModel.QWEN_RP, "Hermes 4" to AiModel.HERMES4)
+                .filter { it.second == null || ModelStore.isReady(this, it.second!!) }
+            val scroller = HorizontalScrollView(this)
+            val inner = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            scroller.addView(inner)
+            for ((label, m) in opts) inner.addView(TextView(this).apply {
+                text = label; textSize = 14f; setPadding(dp(12), dp(8), dp(12), dp(8))
+                setTextColor(if (cur == m) Color.WHITE else ACCENT_DARK)
+                background = round(if (cur == m) ACCENT_DARK else 0xFFE6F4F1.toInt(), 14)
+                setOnClickListener { Adventure.setGm(this@MainActivity, m); worker.execute { Adventure.unloadWayfarer() }; showSettings() }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
+            row.addView(scroller)
+            col.addView(row)
+        }
+        note(col, "說「開始冒險 武俠」開始玩。下面可以下載專門主持冒險的模型（Wayfarer 是英文模型，會自動翻成中文，比較慢）。")
         dlTexts.clear()
         val active = Prefs.primary(this)
         for (m in AiModel.entries) {

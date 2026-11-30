@@ -36,10 +36,23 @@ object Adventure {
 
     // ---------- Wayfarer（英文冒險模型）＋自動翻譯 ----------
 
-    /** 有下載 Wayfarer 就用它當主持人（中文 ↔ 英文由平常的大腦翻譯） */
-    fun useWayfarer(ctx: Context) = active(ctx) && ModelStore.isReady(ctx, AiModel.WAYFARER)
+    /** 可以當冒險主持人的專用模型 */
+    val GMS = listOf(AiModel.WAYFARER, AiModel.QWEN_RP, AiModel.HERMES4)
+
+    /** 選的主持人：null = 用平常的大腦（Gemma） */
+    fun gm(ctx: Context): AiModel? {
+        val id = sp(ctx).getString("adv_gm", null)
+        if (id == "brain") return null
+        GMS.firstOrNull { it.id == id && ModelStore.isReady(ctx, it) }?.let { return it }
+        return GMS.firstOrNull { ModelStore.isReady(ctx, it) }
+    }
+    fun setGm(ctx: Context, m: AiModel?) = sp(ctx).edit().putString("adv_gm", m?.id ?: "brain").apply()
+
+    /** 冒險中而且有專用主持人模型 */
+    fun useWayfarer(ctx: Context) = active(ctx) && gm(ctx) != null
 
     private var wf: Llama? = null
+    private var wfModel: AiModel? = null
     private var turns = 0
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
@@ -47,15 +60,34 @@ object Adventure {
         "Describe what happens next in vivid second person (\"you\"), 3-6 sentences, with real danger and consequences; the player can fail or die. " +
         "Never act or speak for the player. Keep it free of sexual content."
 
-    fun unloadWayfarer() { runCatching { wf?.close() }; wf = null }
+    fun unloadWayfarer() { runCatching { wf?.close() }; wf = null; wfModel = null }
+
+    private fun gmLlama(ctx: Context, m: AiModel, onStage: (String) -> Unit): Llama {
+        if (wfModel != m) unloadWayfarer()
+        return wf ?: run {
+            onStage("🎲 第一次要載入冒險模型（約半分鐘）…")
+            Llama.load(m.file(ctx).absolutePath).also { wf = it; wfModel = m }
+        }
+    }
+
+    /** 中文主持人（Qwen 角色扮演、Hermes 4）：直接用中文玩，插圖照一般方式 */
+    private fun chineseTurn(ctx: Context, m: AiModel, zh: String, starting: Boolean, onStage: (String) -> Unit): String {
+        val w = gmLlama(ctx, m, onStage)
+        if (starting) w.newChat()
+        onStage("🎲 主持人寫劇情中…")
+        val full = w.chat(systemPrompt(ctx), zh) { p -> onStage(Actions.split(p).first.ifEmpty { "…" }) }
+        val (shown, acts) = Actions.split(full)
+        val pics = acts.filter { it.optString("做") == "畫圖" }.take(1)
+        val res = pics.map { a -> var r = ""; val l = java.util.concurrent.CountDownLatch(1); main.post { r = Actions.run(ctx, a); l.countDown() }; l.await(); r }
+        return (shown.trim() + res.joinToString("") { "\n$it" }).trim()
+    }
 
     /** 在 AI 執行緒呼叫：一回合冒險（中文進、中文出） */
     private fun wayfarerTurn(ctx: Context, zh: String, starting: Boolean, onStage: (String) -> Unit): String {
+        val m = gm(ctx) ?: throw IllegalStateException("沒有冒險模型")
+        if (m != AiModel.WAYFARER) return chineseTurn(ctx, m, zh, starting, onStage)
         val brain = Assistant.brain ?: throw IllegalStateException("模型還沒準備好")
-        val w = wf ?: run {
-            onStage("🎲 第一次要載入冒險模型（約半分鐘）…")
-            Llama.load(AiModel.WAYFARER.file(ctx).absolutePath).also { wf = it }
-        }
+        val w = gmLlama(ctx, m, onStage)
         if (starting) { w.newChat(); turns = 0 }
         onStage("🎲 翻譯你的行動…")
         val en = if (starting) {
