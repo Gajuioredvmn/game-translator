@@ -10,7 +10,13 @@ import java.util.concurrent.Executors
  * 所有用到模型的工作都排在同一條背景執行緒。
  */
 object Assistant {
-    val worker = Executors.newSingleThreadExecutor()
+    /** AI 用的背景執行緒，優先順序調低，載入大模型時畫面才不會卡死 */
+    val worker = Executors.newSingleThreadExecutor { r ->
+        Thread({
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            r.run()
+        }, "assistant-ai")
+    }
     private val main = Handler(Looper.getMainLooper())
 
     @Volatile var brain: Brain? = null
