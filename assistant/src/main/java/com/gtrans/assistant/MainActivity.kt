@@ -504,8 +504,13 @@ class MainActivity : Activity() {
         .putExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, if (convMode) 1500L else 4000L)
         .putExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, if (convMode) 1500L else 4000L)
 
+    private var dictationLabel = ""
+    private var dictationError = 0
+
     private fun startDictation() {
-        val r = dictation ?: Recog.create(this).also { dictation = it }
+        dictationError = 0
+        if (dictation != null && dictationLabel != Recog.label(this)) { runCatching { dictation?.destroy() }; dictation = null }
+        val r = dictation ?: Recog.create(this).also { dictation = it; dictationLabel = Recog.label(this) }
         dictationText = ""
         sendOnResult = false
         dictating = true
@@ -526,16 +531,16 @@ class MainActivity : Activity() {
                 finishDictation()
             }
             override fun onError(error: Int) {
+                dictationError = error
                 if (error == android.speech.SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
                     error == android.speech.SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED) {
                     // 離線辨識沒有中文：改用手機預設的語音辨識，再按一次就能用
-                    if (!Recog.useStandard(this@MainActivity)) {
-                        runCatching { dictation?.triggerModelDownload(dictationIntent()) }
-                        Recog.markStandard(this@MainActivity)
-                        runCatching { dictation?.destroy() }
-                        dictation = null
-                        Toast.makeText(this@MainActivity, "已改用手機的語音辨識，請再按住 🎤 說一次", Toast.LENGTH_LONG).show()
-                    }
+                    if (!Recog.useStandard(this@MainActivity)) runCatching { dictation?.triggerModelDownload(dictationIntent()) }
+                    runCatching { dictation?.destroy() }
+                    dictation = null
+                    val more = Recog.next(this@MainActivity)
+                    WakeService.instance?.recreateRecognizer()
+                    Toast.makeText(this@MainActivity, if (more) "換成「${Recog.label(this@MainActivity)}」，請再按住 🎤 說一次" else "手機上的語音辨識都不支援中文", Toast.LENGTH_LONG).show()
                     dictationText = ""
                 }
                 finishDictation()
@@ -555,7 +560,7 @@ class MainActivity : Activity() {
         input.setText("")
         if (t.isEmpty()) {
             if (convMode) main.postDelayed({ listenAgain() }, 300)
-            else Toast.makeText(this, "沒聽到，按住 🎤 說話，說完再放開", Toast.LENGTH_SHORT).show()
+            else Toast.makeText(this, "沒聽到（${Recog.label(this)}" + (if (dictationError != 0) "，代碼 $dictationError" else "") + "），按住 🎤 說話，說完再放開", Toast.LENGTH_LONG).show()
             return
         }
         if (convMode && Regex("^(結束|結束對話|停止對話|不聊了|掰掰|拜拜)").containsMatchIn(t)) {

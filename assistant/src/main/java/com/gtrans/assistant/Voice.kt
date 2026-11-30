@@ -372,20 +372,72 @@ class RingRecorder {
  */
 object Recog {
     private fun sp(ctx: Context) = ctx.getSharedPreferences("assistant", Context.MODE_PRIVATE)
+    private val LANGS = listOf("zh-TW", "cmn-Hant-TW", "zh-Hant-TW", "zh-CN", "zh")
 
-    /** 離線辨識的中文用不了，改用一般辨識 */
-    fun useStandard(ctx: Context): Boolean = sp(ctx).getBoolean("recog_std", false) ||
-        !android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx)
+    /** 一種辨識方式：哪個語音辨識服務（null = 手機的離線辨識）＋ 用哪個語言代碼 */
+    data class Combo(val service: android.content.ComponentName?, val lang: String, val label: String)
 
-    fun markStandard(ctx: Context) = sp(ctx).edit().putBoolean("recog_std", true).apply()
+    /** 手機上所有語音辨識服務，Google 的排前面 */
+    private fun services(ctx: Context): List<android.content.ComponentName> {
+        val list = runCatching {
+            ctx.packageManager.queryIntentServices(android.content.Intent(android.speech.RecognitionService.SERVICE_INTERFACE), 0)
+        }.getOrDefault(emptyList())
+        fun rank(pkg: String) = when (pkg) {
+            "com.google.android.googlequicksearchbox" -> 0
+            "com.google.android.tts" -> 1
+            "com.google.android.as" -> 2
+            else -> 3
+        }
+        return list.map { android.content.ComponentName(it.serviceInfo.packageName, it.serviceInfo.name) }
+            .distinct().sortedBy { rank(it.packageName) }
+    }
 
-    fun create(ctx: Context): android.speech.SpeechRecognizer =
-        if (useStandard(ctx)) android.speech.SpeechRecognizer.createSpeechRecognizer(ctx)
-        else android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
+    /** 依序嘗試的所有組合：離線辨識 → 每個辨識服務 × 每種中文代碼 */
+    fun combos(ctx: Context): List<Combo> {
+        val out = ArrayList<Combo>()
+        if (android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx))
+            out += Combo(null, SpeechLang.current(ctx), "離線辨識")
+        val svcs = services(ctx)
+        for (svc in svcs) for (l in LANGS) out += Combo(svc, l, svc.packageName.substringAfterLast('.') + " " + l)
+        // 找不到任何服務時，至少試系統預設
+        if (svcs.isEmpty()) for (l in LANGS) out += Combo(android.content.ComponentName("", ""), l, "預設 $l")
+        return out
+    }
 
-    fun available(ctx: Context) = android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx) ||
-        android.speech.SpeechRecognizer.isRecognitionAvailable(ctx)
+    private fun index(ctx: Context) = sp(ctx).getInt("recog_combo", 0)
 
-    /** 一般辨識用「zh-TW」比較通用 */
-    fun lang(ctx: Context) = if (useStandard(ctx)) "zh-TW" else SpeechLang.current(ctx)
+    fun current(ctx: Context): Combo {
+        val all = combos(ctx)
+        if (all.isEmpty()) return Combo(null, SpeechLang.current(ctx), "離線辨識")
+        return all[index(ctx).coerceIn(0, all.size - 1)]
+    }
+
+    /** 這個組合用不了，換下一個；全部試過回傳 false（並從頭開始） */
+    fun next(ctx: Context): Boolean {
+        val n = combos(ctx).size
+        val i = index(ctx) + 1
+        if (i >= n) { sp(ctx).edit().putInt("recog_combo", 0).apply(); return false }
+        sp(ctx).edit().putInt("recog_combo", i).apply()
+        return true
+    }
+
+    fun reset(ctx: Context) = sp(ctx).edit().putInt("recog_combo", 0).apply()
+
+    /** 舊介面：是否已經不是離線辨識 */
+    fun useStandard(ctx: Context): Boolean = current(ctx).service != null
+    fun markStandard(ctx: Context) { next(ctx) }
+
+    fun create(ctx: Context): android.speech.SpeechRecognizer {
+        val c = current(ctx)
+        return when {
+            c.service == null -> android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
+            c.service.packageName.isEmpty() -> android.speech.SpeechRecognizer.createSpeechRecognizer(ctx)
+            else -> android.speech.SpeechRecognizer.createSpeechRecognizer(ctx, c.service)
+        }
+    }
+
+    fun available(ctx: Context) = combos(ctx).isNotEmpty()
+
+    fun lang(ctx: Context) = current(ctx).lang
+    fun label(ctx: Context) = current(ctx).label
 }

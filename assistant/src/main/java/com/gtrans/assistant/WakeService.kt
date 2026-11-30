@@ -56,11 +56,11 @@ class WakeService : Service() {
 
     /** 離線辨識一直沒結果：改用手機預設的語音辨識 */
     private fun switchToStandard(): Boolean {
-        if (Recog.useStandard(this)) return false
-        Recog.markStandard(this)
+        if (!Recog.next(this)) return false
         runCatching { recognizer?.destroy() }
         recognizer = null
-        status("改用手機的語音辨識…")
+        emptyStreak = 0; errorStreak = 0; deafStreak = 0
+        status("換一種語音辨識試試：${Recog.label(this)}")
         main.post { setupRecognizer() }
         return true
     }
@@ -230,14 +230,12 @@ class WakeService : Service() {
 
                 when (error) {
                     SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
-                        if (!Recog.useStandard(this@WakeService)) {
-                            // 離線辨識沒有中文：改用手機預設的語音辨識，馬上能用
-                            runCatching { recognizer?.triggerModelDownload(recognizeIntent()) }
-                            switchToStandard()
-                        } else {
+                        if (!Recog.useStandard(this@WakeService)) runCatching { recognizer?.triggerModelDownload(recognizeIntent()) }
+                        // 這個辨識／語言代碼不支援中文：換下一種
+                        if (!switchToStandard()) {
                             status("⚠️ 語音辨識不支援中文")
-                            updateNote("語音辨識不支援中文，請到手機設定加入「中文（台灣）」語音")
-                            listenLater(30_000)
+                            updateNote("手機上所有語音辨識都不支援中文，請到手機設定加入「中文（台灣）」語音")
+                            main.post { setupRecognizer() }
                         }
                     }
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> updateNote("沒有麥克風權限，請打開 App 允許")
@@ -254,7 +252,7 @@ class WakeService : Service() {
                         // 離線辨識一直聽不出字（常見於沒裝中文）：改用手機預設辨識
                         if (++emptyStreak >= 6 && !everHeard && switchToStandard()) return
                         // 離線辨識完全收不到聲音：換手機預設的辨識試試
-                        if (deafStreak >= 3 && !Recog.useStandard(this@WakeService) && switchToStandard()) { deafStreak = 0; return }
+                        if (deafStreak >= 3 && !everHeard && switchToStandard()) return
                         if (deafStreak >= 3 && maxRms > -100f) {
                             status("⚠️ 麥克風收不到聲音：可能被別的 App 佔用（錄影、通話、其他語音助理），或手機的麥克風權限開關被關了")
                         } else status(if (conversing) "👂 在聽，直接說話" else "👂 等你叫「${Prefs.name(this@WakeService)}」")
@@ -267,6 +265,7 @@ class WakeService : Service() {
                         errorStreak++
                         status("⚠️ 語音辨識出錯（代碼 $error），重試中")
                         if (errorStreak >= 3 && !everHeard && switchToStandard()) return
+                        if (errorStreak >= 3 && !everHeard) status("⚠️ 語音辨識一直出錯（代碼 $error）")
                         listenLater(minOf(10_000L, 500L * errorStreak))
                     }
                 }
@@ -323,6 +322,14 @@ class WakeService : Service() {
     }
 
     /** App 裡要錄音時先讓出麥克風 */
+    /** App 那邊換了辨識方式：這邊也重建 */
+    fun recreateRecognizer() = main.post {
+        runCatching { recognizer?.destroy() }
+        recognizer = null
+        listening = false
+        setupRecognizer()
+    }
+
     fun holdMic(hold: Boolean) = main.post {
         micHeld = hold
         if (hold) {
