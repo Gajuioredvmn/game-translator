@@ -139,18 +139,18 @@ class WakeService : Service() {
 
     private fun recognizeIntent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
         .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        .putExtra(RecognizerIntent.EXTRA_LANGUAGE, SpeechLang.current(this))
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Recog.lang(this))
         .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
         .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
         .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
 
     private fun setupRecognizer() {
-        if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
-            updateNote("這支手機沒有離線語音辨識，無法背景喚醒")
+        if (!Recog.available(this)) {
+            updateNote("這支手機沒有語音辨識，無法用語音")
             return
         }
-        val r = SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+        val r = Recog.create(this)
         r.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) { errorStreak = 0; speechStart = android.os.SystemClock.uptimeMillis() }
             override fun onBeginningOfSpeech() { speechStart = android.os.SystemClock.uptimeMillis() - 300 }
@@ -190,9 +190,17 @@ class WakeService : Service() {
 
                 when (error) {
                     SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
-                        updateNote("請下載「中文（台灣）」離線語音（已幫你打開下載）")
-                        runCatching { recognizer?.triggerModelDownload(recognizeIntent()) }
-                        listenLater(30_000)
+                        if (!Recog.useStandard(this@WakeService)) {
+                            // 離線辨識沒有中文：改用手機預設的語音辨識，馬上能用
+                            runCatching { recognizer?.triggerModelDownload(recognizeIntent()) }
+                            Recog.markStandard(this@WakeService)
+                            runCatching { recognizer?.destroy() }
+                            recognizer = null
+                            main.post { setupRecognizer() }
+                        } else {
+                            updateNote("語音辨識不支援中文，請到手機設定加入「中文（台灣）」語音")
+                            listenLater(30_000)
+                        }
                     }
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> updateNote("沒有麥克風權限，請打開 App 允許")
                     SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {

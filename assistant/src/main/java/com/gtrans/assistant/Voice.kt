@@ -360,3 +360,26 @@ class RingRecorder {
         }
     }
 }
+
+/**
+ * 建立語音辨識：優先用手機的離線辨識；手機沒有離線中文時，改用手機預設的語音辨識（Google，會盡量離線）。
+ */
+object Recog {
+    private fun sp(ctx: Context) = ctx.getSharedPreferences("assistant", Context.MODE_PRIVATE)
+
+    /** 離線辨識的中文用不了，改用一般辨識 */
+    fun useStandard(ctx: Context): Boolean = sp(ctx).getBoolean("recog_std", false) ||
+        !android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx)
+
+    fun markStandard(ctx: Context) = sp(ctx).edit().putBoolean("recog_std", true).apply()
+
+    fun create(ctx: Context): android.speech.SpeechRecognizer =
+        if (useStandard(ctx)) android.speech.SpeechRecognizer.createSpeechRecognizer(ctx)
+        else android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
+
+    fun available(ctx: Context) = android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx) ||
+        android.speech.SpeechRecognizer.isRecognitionAvailable(ctx)
+
+    /** 一般辨識用「zh-TW」比較通用 */
+    fun lang(ctx: Context) = if (useStandard(ctx)) "zh-TW" else SpeechLang.current(ctx)
+}

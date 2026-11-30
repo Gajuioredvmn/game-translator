@@ -428,7 +428,7 @@ class MainActivity : Activity() {
             .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (Manifest.permission.RECORD_AUDIO in need) { requestPermissions(need.toTypedArray(), REQ_MIC); return }
         if (brain == null) { Toast.makeText(this, "模型還沒準備好", Toast.LENGTH_SHORT).show(); return }
-        checkSpeech {
+        run {
             WakeService.startConversation(this)
             Toast.makeText(this, "直接說話就好，切到別的 App 也會繼續聽。說「結束」或再按一次就停", Toast.LENGTH_LONG).show()
             main.postDelayed({ refreshConvButton() }, 800)
@@ -473,7 +473,7 @@ class MainActivity : Activity() {
         micBtn.text = "🔴"
         setStatus("聽你說…放開就送出")
         if (convMode) { stopConversation(); return }
-        if (android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+        if (Recog.available(this)) {
             startDictation()
         } else if (b.canHear) {
             recorder = Recorder().also { runCatching { it.start() } }
@@ -487,14 +487,14 @@ class MainActivity : Activity() {
 
     private fun dictationIntent() = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
         .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, SpeechLang.current(this))
+        .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, Recog.lang(this))
         .putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         .putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         .putExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, if (convMode) 1500L else 4000L)
         .putExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, if (convMode) 1500L else 4000L)
 
     private fun startDictation() {
-        val r = dictation ?: android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(this).also { dictation = it }
+        val r = dictation ?: Recog.create(this).also { dictation = it }
         dictationText = ""
         sendOnResult = false
         dictating = true
@@ -517,10 +517,15 @@ class MainActivity : Activity() {
             override fun onError(error: Int) {
                 if (error == android.speech.SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
                     error == android.speech.SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED) {
-                    runCatching { dictation?.triggerModelDownload(dictationIntent()) }
+                    // 離線辨識沒有中文：改用手機預設的語音辨識，再按一次就能用
+                    if (!Recog.useStandard(this@MainActivity)) {
+                        runCatching { dictation?.triggerModelDownload(dictationIntent()) }
+                        Recog.markStandard(this@MainActivity)
+                        runCatching { dictation?.destroy() }
+                        dictation = null
+                        Toast.makeText(this@MainActivity, "已改用手機的語音辨識，請再按住 🎤 說一次", Toast.LENGTH_LONG).show()
+                    }
                     dictationText = ""
-                    if (convMode) stopConversation()
-                    checkSpeech()
                 }
                 finishDictation()
             }
