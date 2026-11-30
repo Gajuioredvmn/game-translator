@@ -16,7 +16,7 @@ jobs:
           git ls-tree -r --name-only $P | grep image_generator_converter || true
           mkdir -p /tmp/conv
           for f in $(git ls-tree -r --name-only $P | grep image_generator_converter); do git show $P:$f > /tmp/conv/$(basename $f); done
-          ls -la /tmp/conv; cat /tmp/conv/requirements.txt 2>/dev/null; echo ====; cat /tmp/conv/convert.py
+          ls -la /tmp/conv; cat /tmp/conv/README.md; echo ====; cat /tmp/conv/convert.py
           echo ==== helper
           F=codelabs/image_generation_basic/android/finish/app/src/main/java/com/google/mediapipe/examples/imagegeneration/ImageGenerationHelper.kt
           H=$(git log --all --format=%H -- $F | head -1)
