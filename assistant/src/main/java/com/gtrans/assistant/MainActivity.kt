@@ -754,7 +754,12 @@ class MainActivity : Activity() {
                     else -> "準備下載…"
                 }
             }
-            if (!ImageGen.isReady(this@MainActivity)) {
+            for ((st, tv) in npuTexts) {
+                val np = NpuDream.poll(this@MainActivity, st)
+                if (np != null) { tv.text = np; any = true }
+                else if (NpuDream.isReady(this@MainActivity, st)) finished = true
+            }
+            if (!ImageGen.isReady(this@MainActivity) && sdText != null) {
                 val sp = ImageGen.poll(this@MainActivity)
                 if (sp != null) { sdText?.text = sp; any = true }
                 else if (downloadingShown && !ImageGen.busy) finished = finished || ImageGen.isReady(this@MainActivity)
@@ -771,6 +776,7 @@ class MainActivity : Activity() {
     }
     private val dlTexts = HashMap<AiModel, TextView>()
     private var sdText: TextView? = null
+    private val npuTexts = HashMap<NpuDream.Style, TextView>()
     private var downloadingShown = false
 
     private fun section(parent: LinearLayout, name: String) {
@@ -913,8 +919,43 @@ class MainActivity : Activity() {
                 })
             }
         }
-        // 生圖模型
-        run {
+        // NPU 畫圖模型（用驍龍 AI 晶片畫）
+        npuTexts.clear()
+        if (NpuDream.supported(this)) for (st in NpuDream.Style.entries) {
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = round(Color.WHITE, 12)
+                setPadding(dp(12), dp(10), dp(12), dp(6))
+            }
+            col.addView(box, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+            box.addView(TextView(this).apply {
+                text = "畫圖・NPU 加速：${st.label}　約 ${st.size}"; textSize = 14f; setTextColor(0xFF1C2433.toInt())
+            })
+            val tv = TextView(this).apply { textSize = 13f; setTextColor(ACCENT_DARK) }
+            box.addView(tv)
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
+            box.addView(row)
+            fun small(t: String, color: Int = ACCENT_DARK, onClick: () -> Unit) = row.addView(TextView(this).apply {
+                text = t; textSize = 14f; setTextColor(color); setPadding(dp(12), dp(8), dp(4), dp(6)); setOnClickListener { onClick() }
+            })
+            val p = NpuDream.poll(this, st)
+            when {
+                NpuDream.isReady(this, st) -> {
+                    tv.text = "✅ 已下載。說「幫我畫…」就會用手機的 AI 晶片畫（第一張約半分鐘，之後幾秒一張）"
+                    small("刪除", 0xFFD9534F.toInt()) { NpuDream.delete(this, st); showSettings() }
+                }
+                p != null && !p.startsWith("下載失敗") -> {
+                    tv.text = p; npuTexts[st] = tv; downloadingShown = true
+                    small("取消", 0xFFD9534F.toInt()) { NpuDream.delete(this, st); showSettings() }
+                }
+                else -> {
+                    tv.text = p ?: "尚未下載。引擎來自開源專案 Local Dream（僅限個人非商業使用）"
+                    small("下載") { NpuDream.startDownload(this, st); downloadingShown = true; main.postDelayed({ showSettings() }, 800) }
+                }
+            }
+        }
+        // 舊的內建生圖模型：用 NPU 的手機只在已下載時顯示（讓你刪掉）
+        if (!NpuDream.supported(this) || ImageGen.isReady(this) || ImageGen.busy) run {
             val box = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = round(Color.WHITE, 12)
@@ -957,6 +998,7 @@ class MainActivity : Activity() {
                 }
             }
         }
+        if (NpuDream.supported(this) && !ImageGen.isReady(this) && !ImageGen.busy) sdText = null
         main.removeCallbacks(pollTask)
         main.post(pollTask)
 

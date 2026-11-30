@@ -5,3 +5,5 @@ local.properties
 *.iml
 .idea/
 assistant/build/
+assistant/src/main/jniLibs/
+assistant/src/main/assets/qnnlibs/

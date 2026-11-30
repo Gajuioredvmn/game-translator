@@ -50,6 +50,11 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    // NPU 函式庫放在 assets 裡，不壓縮才能直接複製、查大小
+    androidResources {
+        noCompress += listOf("so")
+    }
+
     packaging {
         jniLibs {
             useLegacyPackaging = true

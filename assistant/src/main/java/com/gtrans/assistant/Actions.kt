@@ -304,6 +304,7 @@ object Painter {
     }
 
     private fun handOff(ctx: Context, prompt: String, why: String): String {
+        if (NpuDream.supported(ctx)) return "$why\n請到「設定 → 模型管理」下載 NPU 畫圖模型（用手機的 AI 晶片畫，幾秒一張），下載好再叫我畫。"
         val ld = localDream(ctx) ?: return "$why\n建議裝「Local Dream」（免費、開源、完全離線，用驍龍 8 Elite 的 NPU 畫圖，幾秒一張）：" +
             "https://github.com/xororz/local-dream/releases 。裝好後跟我說畫什麼，我會幫你打開它並把提示詞複製好。"
         runCatching {
@@ -316,9 +317,37 @@ object Painter {
         return "🎨 已打開 Local Dream，提示詞已複製，在輸入框長按貼上就能畫：\n$prompt"
     }
 
+    private fun deliver(app: Context, msg: ChatMsg) = android.os.Handler(android.os.Looper.getMainLooper()).post {
+        val cb = onDone
+        if (cb != null) cb(msg)
+        else {
+            val log = ChatLog.load(app); log.add(msg); ChatLog.save(app, log)
+            WakeService.instance?.say(if (msg.image != null) "畫好了，存在相簿" else msg.text)
+        }
+    }
+
     fun start(ctx: Context, prompt: String): String {
         val app = ctx.applicationContext
         if (prompt.isBlank()) return "🎨 要畫什麼？跟我說內容，例如「畫一隻穿盔甲的貓」"
+        // 優先用 NPU 引擎（快、不用跟聊天模型搶顯示記憶體）
+        if (NpuDream.anyReady(app)) {
+            if (running) return "🎨 還在畫上一張，等一下"
+            running = true
+            Thread {
+                val msg = runCatching {
+                    val bmp = NpuDream.generate(app, prompt)
+                    val f = java.io.File(ChatLog.imageDir(app), "gen_${System.currentTimeMillis()}.png")
+                    f.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                    ImageGen.saveToGallery(app, bmp)
+                    ChatMsg(false, "🎨 畫好了（也存到相簿「離線助理」）\n提示詞：$prompt", f.absolutePath)
+                }.getOrElse { ChatMsg(false, "⚠️ NPU 畫圖失敗：${it.message}") }
+                running = false
+                deliver(app, msg)
+            }.start()
+            return "🎨 用 NPU 開始畫，第一張要先載入（約半分鐘），之後幾秒一張…"
+        }
+        if (NpuDream.supported(app) && !ImageGen.isReady(app))
+            return "🎨 要先到「設定 → 模型管理」下載 NPU 畫圖模型（寫實或動漫，各約 1.1 GB）"
         if (builtinBroken(app) || !ImageGen.isReady(app)) {
             if (localDream(app) != null || builtinBroken(app))
                 return handOff(app, prompt, "🎨 內建畫圖在這支手機上跑不起來。")
@@ -350,14 +379,7 @@ object Painter {
                 } else ChatMsg(false, "⚠️ 畫圖失敗：${it.message}")
             }
             running = false
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                val cb = onDone
-                if (cb != null) cb(msg)
-                else {
-                    val log = ChatLog.load(app); log.add(msg); ChatLog.save(app, log)
-                    WakeService.instance?.say(if (msg.image != null) "畫好了，存在相簿" else msg.text)
-                }
-            }
+            deliver(app, msg)
         }.start()
         return "🎨 開始畫圖，大約 15–30 秒…"
     }

@@ -22,6 +22,18 @@ jobs:
         with:
           gradle-version: "8.14.3"
 
+      - name: Fetch NPU image engine (Local Dream, CC BY-NC 4.0)
+        run: |
+          curl -sfL -o /tmp/ld.apk https://github.com/xororz/local-dream/releases/download/v2.8.1/LocalDream_armv8a_2.8.1.apk
+          mkdir -p /tmp/ldx assistant/src/main/jniLibs/arm64-v8a assistant/src/main/assets/qnnlibs
+          cd /tmp/ldx && unzip -q /tmp/ld.apk 'lib/arm64-v8a/libstable_diffusion_core.so' 'assets/qnnlibs/*'
+          cd $GITHUB_WORKSPACE
+          cp /tmp/ldx/lib/arm64-v8a/libstable_diffusion_core.so assistant/src/main/jniLibs/arm64-v8a/
+          for f in libQnnHtp.so libQnnSystem.so libQnnHtpV73.so libQnnHtpV73Skel.so libQnnHtpV73Stub.so libQnnHtpV75.so libQnnHtpV75Skel.so libQnnHtpV75Stub.so libQnnHtpV79.so libQnnHtpV79Skel.so libQnnHtpV79Stub.so libQnnHtpV81.so libQnnHtpV81Skel.so libQnnHtpV81Stub.so; do
+            cp /tmp/ldx/assets/qnnlibs/$f assistant/src/main/assets/qnnlibs/
+          done
+          ls -la assistant/src/main/jniLibs/arm64-v8a assistant/src/main/assets/qnnlibs
+
       - name: Build
         run: gradle :app:assembleRelease :assistant:assembleRelease --stacktrace
 
