@@ -24,7 +24,11 @@ jobs:
           if i>0:
               j=i+len(b'tokenizer.chat_template')
               t=struct.unpack('<I',d[j:j+4])[0]; ln=struct.unpack('<Q',d[j+4:j+12])[0]
-              print(d[j+12:j+12+min(ln,4000)].decode('utf8','replace'))
+              print(ln); open('/tmp/t.txt','w').write(d[j+12:j+12+ln].decode('utf8','replace'))
           for k in [b'general.architecture']:
               i=d.find(k); j=i+len(k); ln=struct.unpack('<Q',d[j+4:j+12])[0]; print(k, d[j+12:j+12+ln])
           PY
+      - name: show
+        run: |
+          cat -A /tmp/t.txt | sed 's/\$$//' | head -150
+          cd lc && grep -n -i "inkling\|message_user\|message_model" src/llama-chat.cpp | head
