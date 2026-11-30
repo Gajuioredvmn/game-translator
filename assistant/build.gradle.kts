@@ -40,7 +40,10 @@ android {
     }
 
     packaging {
-        jniLibs { useLegacyPackaging = true }
+        jniLibs {
+            useLegacyPackaging = true
+            pickFirsts += listOf("**/libc++_shared.so")
+        }
         resources {
             excludes += listOf("META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/*.md", "META-INF/INDEX.LIST")
         }
@@ -60,4 +63,6 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     // 聲紋辨識（pyannote 模型）
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+    // 生圖（Stable Diffusion 1.5，手機 GPU）
+    implementation("com.google.mediapipe:tasks-vision-image-generator:0.10.26.1")
 }

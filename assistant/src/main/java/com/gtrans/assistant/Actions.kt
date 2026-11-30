@@ -28,6 +28,7 @@ object Actions {
 - 唸出新訊息（LINE 等通知）：<動作>{"做":"唸訊息","App":"LINE"}</動作>（全部 App 就把 App 留空）
 - 回覆訊息（直接用通知回覆，會先問使用者）：<動作>{"做":"回訊息","對象":"媽媽","內容":"我晚點到"}</動作>
 - 接聽來電：<動作>{"做":"接電話"}</動作>；拒接或掛斷：<動作>{"做":"掛電話"}</動作>
+- 畫圖（使用者要你畫、生成圖片時）：<動作>{"做":"畫圖","提示詞":"a cute cat wearing knight armor, digital art, highly detailed"}</動作>（提示詞一定要用英文，寫清楚主角、動作、風格）
 - 代為操控其他 App（要在別的 App 裡幫使用者點按、打字，例如傳訊息、找設定）：<動作>{"做":"操控","目標":"打開 LINE，傳「我晚點到」給媽媽"}</動作>（目標要寫完整、具體）
 規則：只有使用者要求或明顯需要時才寫動作；不確定時間就先問清楚，不要亂猜；動作行之外，用一句話說明你做了什麼。
 """
@@ -101,6 +102,7 @@ object Actions {
             }
             "開啟" -> openApp(ctx, a.getString("名稱"))
             "操控" -> Agent.start(ctx, a.getString("目標"))
+            "畫圖" -> Painter.start(ctx, a.getString("提示詞"))
             "唸訊息" -> {
                 if (MessageListener.instance == null) "📩 要先到「設定 → 讀訊息」開啟通知存取，我才看得到訊息"
                 else {
@@ -217,5 +219,40 @@ object Phone {
             if (tm != null && runCatching { tm.endCall() }.getOrDefault(false)) return true
         }
         return MessageListener.pressCallAction(false)
+    }
+}
+
+
+/** 背景畫圖，畫好放進對話、存到相簿 */
+object Painter {
+    /** App 畫面開著時，畫好直接顯示 */
+    @Volatile var onDone: ((ChatMsg) -> Unit)? = null
+    @Volatile var running = false
+        private set
+
+    fun start(ctx: Context, prompt: String): String {
+        val app = ctx.applicationContext
+        if (!ImageGen.isReady(app)) return "🎨 要先到「設定 → 模型管理」下載生圖模型（約 2 GB）"
+        if (running) return "🎨 還在畫上一張，等一下"
+        running = true
+        Thread {
+            val msg = runCatching {
+                val bmp = ImageGen.generate(app, prompt)
+                val f = java.io.File(ChatLog.imageDir(app), "gen_${System.currentTimeMillis()}.png")
+                f.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                ImageGen.saveToGallery(app, bmp)
+                ChatMsg(false, "🎨 畫好了（也存到相簿「離線助理」）\n提示詞：$prompt", f.absolutePath)
+            }.getOrElse { ChatMsg(false, "⚠️ 畫圖失敗：${it.message}") }
+            running = false
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                val cb = onDone
+                if (cb != null) cb(msg)
+                else {
+                    val log = ChatLog.load(app); log.add(msg); ChatLog.save(app, log)
+                    WakeService.instance?.say(if (msg.image != null) "畫好了，存在相簿" else msg.text)
+                }
+            }
+        }.start()
+        return "🎨 開始畫圖，大約 15–30 秒…"
     }
 }

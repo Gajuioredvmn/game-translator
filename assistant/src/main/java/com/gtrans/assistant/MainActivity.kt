@@ -77,6 +77,7 @@ class MainActivity : Activity() {
         messages.forEach { addBubble(it) }
         scrollDown()
         checkCrashedLoad()
+        Painter.onDone = { m -> messages.add(m); addBubble(m); scrollDown(); ChatLog.save(this, messages); if (convMode) speaker.say("畫好了") }
         SpeechLang.check(this) { ok, _ -> speechReady = ok }
         ensureLoaded()
         if (!ModelStore.isReady(this, Prefs.model(this)) && settingsView == null) showSettings()
@@ -84,6 +85,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         speaker.shutdown()
+        Painter.onDone = null
         runCatching { dictation?.destroy() }
         // 背景喚醒沒開的話，關掉 App 就釋放模型佔用的記憶體
         if (WakeService.instance == null && !Agent.running) Assistant.unload {}
@@ -713,6 +715,11 @@ class MainActivity : Activity() {
                     else -> "準備下載…"
                 }
             }
+            if (!ImageGen.isReady(this@MainActivity)) {
+                val sp = ImageGen.poll(this@MainActivity)
+                if (sp != null) { sdText?.text = sp; any = true }
+                else if (downloadingShown && !ImageGen.busy) finished = finished || ImageGen.isReady(this@MainActivity)
+            } else if (sdText?.text?.startsWith("✅") == false) finished = true
             if (finished) {
                 downloadingShown = false
                 showSettings()
@@ -724,6 +731,7 @@ class MainActivity : Activity() {
         }
     }
     private val dlTexts = HashMap<AiModel, TextView>()
+    private var sdText: TextView? = null
     private var downloadingShown = false
 
     private fun section(parent: LinearLayout, name: String) {
@@ -841,6 +849,45 @@ class MainActivity : Activity() {
                     text = "你的手機可能跑不動 12B，可以下載 Gemma 4 E4B 再按「改用這個」。"
                     textSize = 12f; setTextColor(0xFF667085.toInt())
                 })
+            }
+        }
+        // 生圖模型
+        run {
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = round(Color.WHITE, 12)
+                setPadding(dp(12), dp(10), dp(12), dp(6))
+            }
+            col.addView(box, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+            box.addView(TextView(this).apply {
+                text = "生圖（Stable Diffusion 1.5，英國 Stability AI）　約 2 GB"; textSize = 14f; setTextColor(0xFF1C2433.toInt())
+            })
+            val st = TextView(this).apply { textSize = 13f; setTextColor(ACCENT_DARK) }
+            box.addView(st)
+            sdText = st
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
+            box.addView(row)
+            fun small(t: String, color: Int = ACCENT_DARK, onClick: () -> Unit) = row.addView(TextView(this).apply {
+                text = t; textSize = 14f; setTextColor(color); setPadding(dp(12), dp(8), dp(4), dp(6)); setOnClickListener { onClick() }
+            })
+            val p = ImageGen.poll(this)
+            when {
+                ImageGen.isReady(this) -> {
+                    st.text = "✅ 已下載。跟它說「幫我畫…」就會畫（一張約 15–30 秒）"
+                    small("刪除", 0xFFD9534F.toInt()) {
+                        AlertDialog.Builder(this).setMessage("刪除生圖模型，釋放約 2 GB？").setPositiveButton("刪除") { _, _ ->
+                            ImageGen.delete(this); showSettings()
+                        }.setNegativeButton("取消", null).show()
+                    }
+                }
+                ImageGen.busy || p != null && !p.startsWith("下載失敗") && !p.startsWith("解開失敗") -> {
+                    st.text = p ?: "準備中…"; downloadingShown = true
+                    small("取消", 0xFFD9534F.toInt()) { ImageGen.delete(this); showSettings() }
+                }
+                else -> {
+                    st.text = p ?: "尚未下載（畫質大概是兩三年前的水準，人物、手指、文字常會畫壞）"
+                    small("下載") { ImageGen.startDownload(this); downloadingShown = true; main.postDelayed({ showSettings() }, 1500) }
+                }
             }
         }
         main.removeCallbacks(pollTask)
