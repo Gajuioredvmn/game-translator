@@ -102,7 +102,6 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
      */
     fun ask(text: String, image: ByteArray?, audio: ByteArray?, onPartial: (String) -> Unit): String {
         val c = conv ?: throw IllegalStateException("模型還沒載入")
-        cancelled = false
         val parts = ArrayList<Content>()
         if (image != null) {
             if (!canSee) throw IllegalStateException("這個模型在你的手機上目前不能看圖")
@@ -113,7 +112,36 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
             parts.add(Content.AudioBytes(audio))
         }
         parts.add(Content.Text(text))
+        return run(c, parts, onPartial)
+    }
 
+    /**
+     * 獨立的一次問答（代為操控用），不影響聊天的上下文。
+     */
+    fun oneShot(system: String, user: String): String {
+        val e = engine ?: throw IllegalStateException("模型還沒載入")
+        val cfg = ConversationConfig(
+            systemInstruction = Contents.of(system),
+            samplerConfig = SamplerConfig(topK = 1, topP = 1.0, temperature = 1.0),
+            thinkingConfig = ThinkingConfig(enableThinking = false),
+        )
+        var reopenMain = false
+        val c = runCatching { e.createConversation(cfg) }.getOrElse {
+            // 有些版本同時只能有一段對話：先關掉聊天的，做完再開回來
+            runCatching { conv?.close() }
+            conv = null
+            reopenMain = true
+            e.createConversation(cfg)
+        }
+        try {
+            return c.use { run(it, listOf(Content.Text(user))) {} }
+        } finally {
+            if (reopenMain) runCatching { newConversation() }
+        }
+    }
+
+    private fun run(c: Conversation, parts: List<Content>, onPartial: (String) -> Unit): String {
+        cancelled = false
         val acc = StringBuilder()
         var error: Throwable? = null
         val done = CountDownLatch(1)

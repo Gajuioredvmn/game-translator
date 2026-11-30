@@ -25,6 +25,7 @@ object Actions {
 - 存筆記：<動作>{"做":"筆記","內容":"..."}</動作>
 - 打開 App：<動作>{"做":"開啟","名稱":"相機"}</動作>
 - 自動練功：<動作>{"做":"練功","開關":"開始"}</動作> 或 "停止"
+- 代為操控其他 App（要在別的 App 裡幫使用者點按、打字，例如傳訊息、找設定）：<動作>{"做":"操控","目標":"打開 LINE，傳「我晚點到」給媽媽"}</動作>（目標要寫完整、具體）
 規則：只有使用者要求或明顯需要時才寫動作；不確定時間就先問清楚，不要亂猜；動作行之外，用一句話說明你做了什麼。
 """
 
@@ -96,6 +97,7 @@ object Actions {
                 "📝 已存筆記"
             }
             "開啟" -> openApp(ctx, a.getString("名稱"))
+            "操控" -> Agent.start(ctx, a.getString("目標"))
             "練功" -> {
                 val on = a.optString("開關") != "停止"
                 val svc = AutoPlayService.instance
@@ -124,7 +126,7 @@ object Actions {
         }
     }
 
-    private fun openApp(ctx: Context, name: String): String {
+    fun openApp(ctx: Context, name: String): String {
         val pm = ctx.packageManager
         val apps = pm.queryIntentActivities(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)

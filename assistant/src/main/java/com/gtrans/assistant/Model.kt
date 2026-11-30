@@ -59,6 +59,14 @@ object Prefs {
     fun speak(ctx: Context): Boolean = sp(ctx).getBoolean("speak", false)
     fun setSpeak(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("speak", v).apply()
 
+    /** 顯示練功面板 */
+    fun panel(ctx: Context): Boolean = sp(ctx).getBoolean("panel", true)
+    fun setPanel(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("panel", v).apply()
+
+    /** 背景喚醒 */
+    fun wake(ctx: Context): Boolean = sp(ctx).getBoolean("wake", false)
+    fun setWake(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("wake", v).apply()
+
     /** 允許上網查詢（預設關閉） */
     fun web(ctx: Context): Boolean = sp(ctx).getBoolean("web", false)
     fun setWeb(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("web", v).apply()

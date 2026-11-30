@@ -80,17 +80,40 @@ class Recorder {
 /** 把回答唸出來（手機內建的離線語音）。 */
 class Speaker(ctx: Context) {
     private var ready = false
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    @Volatile private var pending: (() -> Unit)? = null
     private val tts = TextToSpeech(ctx.applicationContext) { status ->
         ready = status == TextToSpeech.SUCCESS
     }
 
-    fun say(text: String) {
-        if (!ready) return
-        tts.language = Locale.TAIWAN
-        val clean = text.replace(Regex("[*#`>|_]"), "").replace(Regex("\\p{So}"), "")
-        tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "reply")
+    init {
+        tts.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+            override fun onStart(id: String?) {}
+            override fun onDone(id: String?) = finish()
+            @Deprecated("old API") override fun onError(id: String?) = finish()
+            override fun onError(id: String?, code: Int) = finish()
+        })
     }
 
-    fun stop() { runCatching { tts.stop() } }
+    private fun finish() {
+        val cb = pending
+        pending = null
+        if (cb != null) main.post(cb)
+    }
+
+    /** 唸完（或唸不出來）時呼叫 onDone（主執行緒）。 */
+    fun say(text: String, onDone: (() -> Unit)? = null) {
+        val clean = text.replace(Regex("[*#`>|_]"), "").replace(Regex("\\p{So}"), "")
+            .replace(Regex("https?://\\S+"), "").trim()
+        if (!ready || clean.isEmpty()) { onDone?.let { main.post(it) }; return }
+        pending = onDone
+        tts.language = Locale.TAIWAN
+        tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "reply${System.nanoTime()}")
+    }
+
+    fun stop() {
+        runCatching { tts.stop() }
+        finish()
+    }
     fun shutdown() { runCatching { tts.shutdown() } }
 }

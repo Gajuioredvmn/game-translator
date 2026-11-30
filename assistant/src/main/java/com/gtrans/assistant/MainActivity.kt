@@ -36,12 +36,11 @@ import android.widget.TextView
 import android.widget.Toast
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
 
     private val main = Handler(Looper.getMainLooper())
-    private val worker = Executors.newSingleThreadExecutor()
+    private val worker get() = Assistant.worker
 
     private lateinit var title: TextView
     private lateinit var status: TextView
@@ -60,9 +59,13 @@ class MainActivity : Activity() {
     private var pendingImageFile: File? = null
     private var cameraUri: Uri? = null
 
-    @Volatile private var brain: Brain? = null
-    @Volatile private var loading = false
-    @Volatile private var busy = false
+    private var brain: Brain?
+        get() = Assistant.brain
+        set(v) { Assistant.brain = v }
+    private val loading get() = Assistant.loading
+    private var busy: Boolean
+        get() = Assistant.busy
+        set(v) { Assistant.busy = v }
     private var recorder: Recorder? = null
     private lateinit var speaker: Speaker
 
@@ -80,8 +83,8 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         speaker.shutdown()
-        worker.execute { runCatching { brain?.close() } }
-        worker.shutdown()
+        // 背景喚醒沒開的話，關掉 App 就釋放模型佔用的記憶體
+        if (WakeService.instance == null && !Agent.running) Assistant.unload {}
         super.onDestroy()
     }
 
@@ -287,7 +290,7 @@ class MainActivity : Activity() {
     }
 
     private fun setBusy(v: Boolean) {
-        busy = v
+        busy = v || Agent.running
         sendBtn.text = if (v) "■" else "➤"
         if (!v) brain?.let { setStatus(readyText(it)) } else setStatus("思考中…（按 ■ 停止）")
     }
@@ -525,43 +528,22 @@ class MainActivity : Activity() {
 
     private fun ensureLoaded() {
         val m = Prefs.model(this)
-        if (brain != null || loading) return
+        if (brain != null) { setStatus(readyText(brain!!)); return }
+        if (loading) return
         if (!ModelStore.isReady(this, m)) { setStatus("尚未下載模型（到「設定」下載）"); return }
         if (Prefs.loadError(this, m) != null) {
             setStatus("⚠️ ${m.name} 載入失敗，請到「設定」查看")
             return
         }
-        loading = true
         setStatus("載入 ${m.name} 中…（第一次可能要 1–2 分鐘）")
-        val sp = getSharedPreferences("assistant", MODE_PRIVATE)
-        sp.edit().putString("loading_model", m.id).commit()
-        worker.execute {
-            val b = Brain(applicationContext, m)
-            val r = runCatching { b.load() }
-            sp.edit().remove("loading_model").commit()
-            main.post {
-                loading = false
-                r.onSuccess {
-                    brain = b
-                    setStatus(readyText(b))
-                }.onFailure {
-                    runCatching { b.close() }
-                    Prefs.setLoadError(this, m, it.message ?: it.toString())
-                    setStatus("⚠️ ${m.name} 載入失敗，請到「設定」查看")
-                }
-                settingsView?.let { showSettings() }
-            }
+        Assistant.load(this) { r ->
+            r.onSuccess { setStatus(readyText(it)) }
+                .onFailure { setStatus("⚠️ ${m.name} 載入失敗，請到「設定」查看") }
+            settingsView?.let { showSettings() }
         }
     }
 
-    private fun unloadBrain(then: () -> Unit) {
-        val b = brain
-        brain = null
-        worker.execute {
-            runCatching { b?.close() }
-            main.post(then)
-        }
-    }
+    private fun unloadBrain(then: () -> Unit) = Assistant.unload(then)
 
     // ================= 設定 =================
 
@@ -751,6 +733,34 @@ class MainActivity : Activity() {
             }
         }
 
+        // ---- 背景喚醒、代為操控 ----
+        section(col, "背景喚醒（不用動手）")
+        note(col, "打開後喊助理的名字（現在是「${Prefs.name(this)}」）就能叫醒它，例如「${Prefs.name(this)}，明天七點叫我」。" +
+            "用手機內建的離線語音辨識，聲音不會傳出去。名字建議取 3 個字、不常見的詞，比較不會誤醒。\n" +
+            "注意：會比較耗電，通知列會常駐一個圖示；手機重開機後要打開 App 一次才會再開始聽。")
+        col.addView(Switch(this).apply {
+            text = "背景喚醒"; isChecked = Prefs.wake(this@MainActivity) && WakeService.instance != null
+            setOnCheckedChangeListener { _, v ->
+                if (v) {
+                    val need = arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
+                        .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+                    Prefs.setWake(this@MainActivity, true)
+                    if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), REQ_WAKE)
+                    else WakeService.start(this@MainActivity)
+                } else {
+                    Prefs.setWake(this@MainActivity, false)
+                    WakeService.stop(this@MainActivity)
+                }
+            }
+        })
+
+        section(col, "代為操控")
+        note(col, "跟它說「幫我在 LINE 傳『我晚點到』給媽媽」，它會看畫面幫你點、打字。\n" +
+            "• 傳送、撥號、刪除、送出、購買這類按鈕，一定先問你（說「好」或按「允許」才按）。\n" +
+            "• 付款、銀行、購物 App 和密碼欄一律不碰；手機鎖著時會請你先解鎖。\n" +
+            "• 隨時可以按畫面上方的「停止」或說「停止」。\n" +
+            "需要開啟下面的無障礙權限（跟自動練功是同一個）。")
+
         // ---- 自動練功 ----
         section(col, "自動練功（單機遊戲）")
         note(col, "1. 按下面按鈕，到「無障礙」開啟「離線助理・自動練功」。\n" +
@@ -758,7 +768,11 @@ class MainActivity : Activity() {
             "3. 按 ▶ 開始，按 ■ 停止。也可以跟助理說「開始練功」。\n" +
             "安全：只在你按 ▶ 時的那個遊戲裡點；跳出付款視窗或切到別的 App 會自動暫停。不練功時建議把權限關掉。")
         val on = AutoPlayService.instance != null
-        note(col, if (on) "✅ 已開啟" else "目前未開啟")
+        note(col, if (on) "✅ 無障礙權限已開啟（練功與代為操控）" else "無障礙權限目前未開啟")
+        col.addView(Switch(this).apply {
+            text = "顯示練功面板"; isChecked = Prefs.panel(this@MainActivity)
+            setOnCheckedChangeListener { _, v -> Prefs.setPanel(this@MainActivity, v); AutoPlayService.instance?.setPanelVisible(v) }
+        })
         action(col, if (on) "到無障礙設定關閉" else "到無障礙設定開啟") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
@@ -774,7 +788,8 @@ class MainActivity : Activity() {
         section(col, "隱私與安全")
         note(col, "• 模型下載完後預設完全離線，對話、照片、錄音都只存在這支手機。開了「允許上網查詢」也只送出你同意的關鍵字。\n" +
             "• 沒有任何付款功能；像信用卡號的數字會自動遮成 ****，不會存起來。\n" +
-            "• 它能做的手機操作只有：鬧鐘、計時、行程、記住事情、筆記、開 App、練功。")
+            "• 它能做的手機操作只有：鬧鐘、計時、行程、記住事情、筆記、開 App、練功、你要求的代為操控（重要動作先問你）。\n" +
+            "• 上網查到的內容不能操作手機；畫面上的文字也只當資料，不會照著做。")
         action(col, "清除所有對話紀錄") {
             AlertDialog.Builder(this).setMessage("刪除所有對話紀錄和對話裡的圖片？")
                 .setPositiveButton("刪除") { _, _ ->
@@ -830,6 +845,12 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_WAKE) {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) WakeService.start(this)
+            else { Prefs.setWake(this, false); Toast.makeText(this, "需要麥克風權限才能背景喚醒", Toast.LENGTH_LONG).show() }
+            showSettings()
+            return
+        }
         if (requestCode == REQ_MIC && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
             Toast.makeText(this, "可以了，按住 🎤 說話", Toast.LENGTH_SHORT).show()
         }
@@ -842,6 +863,18 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        // 背景語音對話也會寫進紀錄，回到 App 時更新畫面
+        if (!busy) {
+            val log = ChatLog.load(this)
+            if (log.size != messages.size) {
+                messages.clear(); messages.addAll(log)
+                chatList.removeAllViews(); messages.forEach { addBubble(it) }; scrollDown()
+            }
+        }
+        if (Prefs.wake(this) && WakeService.instance == null &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            runCatching { WakeService.start(this) }
+        }
         // 從無障礙設定回來時更新「已開啟」狀態
         if (settingsView != null && !downloadingShown) showSettings()
     }
@@ -851,6 +884,7 @@ class MainActivity : Activity() {
         private const val REQ_GALLERY = 2
         private const val REQ_DOC = 3
         private const val REQ_MIC = 4
+        private const val REQ_WAKE = 5
         private const val BG = 0xFFF4F6F8.toInt()
         private const val DARK = 0xFF20304A.toInt()
         private const val USER = 0xFF2F7D73.toInt()
