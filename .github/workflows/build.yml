@@ -5,6 +5,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: |
-          for r in LatitudeGames/Wayfarer-2-12B-GGUF LatitudeGames/Wayfarer-12B-GGUF bartowski/LatitudeGames_Wayfarer-2-12B-GGUF; do
-            echo "== $r"; curl -s "https://huggingface.co/api/models/$r/tree/main" | python3 -c "import json,sys;[print(f['path'],f.get('size')) for f in json.load(sys.stdin) if isinstance(f,dict)]" || true
+          for q in qwen2.5-14B-roleplay-zh Hermes-4-14B-GGUF; do
+            echo "## search $q"; curl -s "https://huggingface.co/api/models?search=$q&limit=15" | python3 -c "import json,sys;[print(m['id']) for m in json.load(sys.stdin)]"
+          done
+          for r in $(curl -s "https://huggingface.co/api/models?search=qwen2.5-14B-roleplay-zh&limit=15" | python3 -c "import json,sys;[print(m['id']) for m in json.load(sys.stdin)]") NousResearch/Hermes-4-14B-GGUF bartowski/NousResearch_Hermes-4-14B-GGUF; do
+            echo "== $r"; curl -s "https://huggingface.co/api/models/$r/tree/main" | python3 -c "import json,sys;[print(f['path'],f.get('size')) for f in json.load(sys.stdin) if isinstance(f,dict) and f['path'].endswith('.gguf')]" 2>/dev/null || true
           done
