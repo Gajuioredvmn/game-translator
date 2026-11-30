@@ -72,6 +72,8 @@ object Agent {
         stopRequested = false
         Assistant.busy = true
         Assistant.worker.execute {
+            // 目標裡提到的 App 先直接打開，省掉 AI 看畫面想一輪
+            preOpen(app, goal)
             val result = runCatching { loop(app, svc, brain, goal) }.getOrElse { "⚠️ 操作中斷：${it.message}" }
             running = false
             Assistant.busy = false
@@ -80,6 +82,14 @@ object Agent {
             WakeService.instance?.say(result) ?: svc.toast(result)
         }
         return "🤖 開始幫你：$goal"
+    }
+
+    private val APPS = listOf("LINE", "YouTube", "Chrome", "Gmail", "相機", "相簿", "設定", "地圖", "Facebook", "Instagram", "Messenger", "WhatsApp", "Telegram", "Spotify", "Netflix", "Google")
+
+    private fun preOpen(ctx: Context, goal: String) {
+        val name = APPS.firstOrNull { goal.contains(it, ignoreCase = true) } ?: return
+        android.os.Handler(android.os.Looper.getMainLooper()).post { Actions.openApp(ctx, name) }
+        SystemClock.sleep(1800)
     }
 
     private fun loop(ctx: Context, svc: AutoPlayService, brain: Brain, goal: String): String {
@@ -147,7 +157,7 @@ object Agent {
                 }
                 else -> history.add("（看不懂的動作）")
             }
-            SystemClock.sleep(1200)
+            SystemClock.sleep(700)
         }
         return "🤖 步驟太多還沒完成，先停下來（可以把目標說得更具體一點）"
     }

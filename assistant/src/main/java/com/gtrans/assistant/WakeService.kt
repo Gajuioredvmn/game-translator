@@ -142,7 +142,8 @@ class WakeService : Service() {
         .putExtra(RecognizerIntent.EXTRA_LANGUAGE, SpeechLang.current(this))
         .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-        .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+        .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+        .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
 
     private fun setupRecognizer() {
         if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {

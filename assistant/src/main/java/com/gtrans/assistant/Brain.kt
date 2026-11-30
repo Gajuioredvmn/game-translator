@@ -12,6 +12,8 @@ import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.MessageCallback
 import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingMode
 import com.google.ai.edge.litertlm.ThinkingConfig
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -43,7 +45,13 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
         val path = model.file(ctx).absolutePath
         val cache = ctx.cacheDir.path
         data class Try(val name: String, val see: Boolean, val hear: Boolean, val make: () -> EngineConfig)
+        val fast = SpeculativeDecodingConfig(mode = SpeculativeDecodingMode.ADAPTIVE)
         val tries = listOf(
+            // 多字預測（一次猜好幾個字）：模型支援的話快很多
+            Try("GPU 加速", true, true) {
+                EngineConfig(modelPath = path, backend = Backend.GPU(), visionBackend = Backend.GPU(),
+                    audioBackend = Backend.CPU(), cacheDir = cache, speculativeDecodingConfig = fast)
+            },
             Try("GPU", true, true) {
                 EngineConfig(modelPath = path, backend = Backend.GPU(), visionBackend = Backend.GPU(),
                     audioBackend = Backend.CPU(), cacheDir = cache)
@@ -89,6 +97,8 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
                 systemInstruction = Contents.of(systemPrompt(ctx)),
                 samplerConfig = SamplerConfig(topK = 40, topP = 0.95, temperature = 0.7),
                 thinkingConfig = ThinkingConfig(enableThinking = false),
+                // 載入時先把系統指令讀進去，第一句回答比較快
+                prefillPrefaceOnInit = true,
             )
         )
     }
