@@ -361,7 +361,7 @@ class WakeService : Service() {
                 val name = norm(Prefs.name(this))
                 val at = findName(text, name)
                 if (at < 0) { listenLater(100); return }
-                val cmd = text.substring(at + name.length)
+                val cmd = text.substring((at + name.length).coerceIn(0, text.length))
                 wakeScreen()
                 // 叫醒後進入連續對話，接下來不用再喊名字
                 conversing = true
@@ -372,15 +372,24 @@ class WakeService : Service() {
         }
     }
 
-    /** 找名字；三個字以上的名字容許辨識錯一個字 */
+    /** 找名字：容許辨識錯幾個字（長名字錯得越多也認得），也接受只喊名字的後半段（例如「小機歪」） */
     private fun findName(text: String, name: String): Int {
         if (name.isEmpty()) return -1
         text.indexOf(name).let { if (it >= 0) return it }
-        if (name.length < 3) return -1
-        for (i in 0..text.length - name.length) {
+        val allowed = if (name.length >= 5) 2 else if (name.length >= 3) 1 else 0
+        if (allowed > 0) for (i in 0..text.length - name.length) {
             var miss = 0
             for (j in name.indices) if (text[i + j] != name[j]) miss++
-            if (miss <= 1) return i
+            if (miss <= allowed) return i
+        }
+        // 只喊後半段（像「哈囉小機歪」只說「小機歪」）
+        if (name.length >= 5) {
+            val tail = name.takeLast(3)
+            for (i in 0..text.length - 3) {
+                var miss = 0
+                for (j in 0 until 3) if (text[i + j] != tail[j]) miss++
+                if (miss <= 1) return i - (name.length - 3)
+            }
         }
         return -1
     }
