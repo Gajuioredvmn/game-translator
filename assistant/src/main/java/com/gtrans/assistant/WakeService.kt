@@ -465,6 +465,16 @@ class WakeService : Service() {
                 spokenLen = cut
             }
         }
+        if (Adventure.useWayfarer(this)) {
+            Adventure.turn(this, aiCmd, { st -> updateNote(st) }) { r ->
+                updateNote(idleNote())
+                convIdleDeadline = System.currentTimeMillis() + CONV_IDLE_MS
+                val t = r.getOrElse { it.message ?: "出了點問題" }
+                runCatching { val log = ChatLog.load(this); log.add(ChatMsg(true, "🎙️ $cmd")); log.add(ChatMsg(false, t)); ChatLog.save(this, log) }
+                say(t)
+            }
+            return
+        }
         Assistant.voiceTurn(this, aiCmd, onPartial) { r ->
             updateNote(idleNote())
             convIdleDeadline = System.currentTimeMillis() + CONV_IDLE_MS

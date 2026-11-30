@@ -92,6 +92,16 @@ enum class AiModel(
         sizeText = "約 640 MB",
         isLlm = false,
     ),
+    WAYFARER(
+        id = "wayfarer2",
+        label = "Wayfarer 2 12B（文字冒險專用，AI Dungeon 開源，英文模型，自動翻成中文）",
+        fileName = "Wayfarer-2-12B-Q4_K_M.gguf",
+        url = "https://huggingface.co/LatitudeGames/Wayfarer-2-12B-GGUF/resolve/main/Wayfarer-2-12B-Q4_K_M.gguf",
+        minBytes = 7_000_000_000L,
+        sizeText = "約 7.5 GB",
+        isLlm = false,
+        gguf = true,
+    ),
     VOICE(
         id = "voice",
         label = "聲紋辨識（pyannote，法國開源，只認你的聲音）",

@@ -22,6 +22,7 @@ object Adventure {
         if (active(ctx) && END.containsMatchIn(text)) {
             sp(ctx).edit().remove("adv_theme").apply()
             Assistant.newConversation()
+            Assistant.worker.execute { unloadWayfarer() }
             return null to "🎲 冒險結束，回到一般助理模式"
         }
         val m = START.find(text) ?: return null
@@ -31,6 +32,59 @@ object Adventure {
         Assistant.newConversation()
         return "（遊戲開始。題材：$theme。請先用兩三句介紹世界觀與我的身分，再描述開場場景，最後給選項）" to
             "🎲 文字冒險開始（題材：$theme）。說「結束冒險」可以停"
+    }
+
+    // ---------- Wayfarer（英文冒險模型）＋自動翻譯 ----------
+
+    /** 有下載 Wayfarer 就用它當主持人（中文 ↔ 英文由平常的大腦翻譯） */
+    fun useWayfarer(ctx: Context) = active(ctx) && ModelStore.isReady(ctx, AiModel.WAYFARER)
+
+    private var wf: Llama? = null
+    private var turns = 0
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private const val WF_SYSTEM = "You are the narrator of an interactive text adventure. The player's actions are given after \">\". " +
+        "Describe what happens next in vivid second person (\"you\"), 3-6 sentences, with real danger and consequences; the player can fail or die. " +
+        "Never act or speak for the player. Keep it free of sexual content."
+
+    fun unloadWayfarer() { runCatching { wf?.close() }; wf = null }
+
+    /** 在 AI 執行緒呼叫：一回合冒險（中文進、中文出） */
+    private fun wayfarerTurn(ctx: Context, zh: String, starting: Boolean, onStage: (String) -> Unit): String {
+        val brain = Assistant.brain ?: throw IllegalStateException("模型還沒準備好")
+        val w = wf ?: run {
+            onStage("🎲 第一次要載入冒險模型（約半分鐘）…")
+            Llama.load(AiModel.WAYFARER.file(ctx).absolutePath).also { wf = it }
+        }
+        if (starting) { w.newChat(); turns = 0 }
+        onStage("🎲 翻譯你的行動…")
+        val en = if (starting) {
+            val t = brain.oneShot("Translate into English. Output only the translation.", theme(ctx) ?: "")
+            "> Start a new adventure. Setting: $t. Introduce the world and who I am, then the opening scene."
+        } else "> " + brain.oneShot("把玩家在文字冒險遊戲裡說的話翻成英文，用第二人稱「You ...」描述他的行動（例如「往左走」→「You go left.」）。只輸出翻譯。", zh)
+        onStage("🎲 冒險模型寫劇情中…")
+        val story = w.chat(WF_SYSTEM, en) { }.trim()
+        turns++
+        onStage("🎲 翻成中文…")
+        val out = brain.oneShot("把這段英文冒險故事翻成自然、生動的台灣繁體中文，保留語氣和細節，不要刪減或加油添醋。" +
+            "翻完後空一行，根據劇情列出 3 個玩家接下來可以做的簡短選項（1. 2. 3.），再加一句「也可以直接說你想做什麼」。只輸出這些。", story)
+        // 開場和之後每 3 回合畫一張插圖
+        if ((starting || turns % 3 == 0) && (NpuDream.anyReady(ctx) || ImageGen.isReady(ctx))) {
+            val scene = story.split(Regex("(?<=[.!?])\\s+")).take(2).joinToString(" ").take(300)
+            main.post { Painter.start(ctx, "$scene, fantasy art, cinematic lighting, highly detailed") }
+        }
+        return out
+    }
+
+    /** 給 App／語音用：在 AI 執行緒跑一回合，結果回到主執行緒 */
+    fun turn(ctx: Context, zh: String, onStage: (String) -> Unit, onDone: (Result<String>) -> Unit) {
+        val app = ctx.applicationContext
+        val starting = zh.startsWith("（遊戲開始")
+        Assistant.busy = true
+        Assistant.worker.execute {
+            val r = runCatching { wayfarerTurn(app, zh, starting) { s -> main.post { onStage(s) } } }
+            main.post { Assistant.busy = false; onDone(r) }
+        }
     }
 
     /** 冒險中的系統指令（取代一般助理的指令） */

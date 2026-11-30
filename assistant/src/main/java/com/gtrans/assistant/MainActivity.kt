@@ -277,6 +277,17 @@ class MainActivity : Activity() {
         scrollDown()
         markBusy(true)
 
+        // 冒險模式＋有 Wayfarer：交給冒險模型（自動中英翻譯）
+        if (audio == null && image == null && Adventure.useWayfarer(this)) {
+            Adventure.turn(this, aiText, { st -> bubble.text = st; setStatus(st) }) { r ->
+                reply.text = r.getOrElse { "⚠️ ${it.message ?: it.toString()}" }
+                bubble.text = reply.text
+                if (convMode) speaker.say(reply.text) { listenAgain() }
+                else if (Prefs.speak(this)) speaker.say(reply.text)
+                markBusy(false); scrollDown(); ChatLog.save(this, messages)
+            }
+            return
+        }
         // 資料庫裡有相關的內容就一起給 AI 參考
         val refs = if (audio == null) Knowledge.search(this, text) else emptyList()
         val prompt = buildString {
