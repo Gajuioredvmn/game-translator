@@ -83,6 +83,15 @@ enum class AiModel(
         minBytes = 600_000_000L,
         sizeText = "約 1.3 GB",
     ),
+    INKLING_VISION(
+        id = "inkling_vision",
+        label = "Inkling 2 Mini 看圖模組（裝了 Inkling 才需要）",
+        fileName = "mmproj-Inkling-2-Mini-BF16.gguf",
+        url = "https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF/resolve/main/mmproj-Inkling-2-Mini-BF16.gguf",
+        minBytes = 500_000_000L,
+        sizeText = "約 640 MB",
+        isLlm = false,
+    ),
     VOICE(
         id = "voice",
         label = "聲紋辨識（pyannote，法國開源，只認你的聲音）",

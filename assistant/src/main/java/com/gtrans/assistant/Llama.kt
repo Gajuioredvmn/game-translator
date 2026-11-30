@@ -7,8 +7,17 @@ class Llama private constructor(private var handle: Long, private val style: Str
 
     fun interface TextCallback { fun onText(utf8: ByteArray) }
 
-    /** 一則對話訊息 */
-    data class Msg(val role: String, val text: String)
+    /** 一則對話訊息（image = 這則前面附一張圖） */
+    data class Msg(val role: String, val text: String, val image: Boolean = false)
+
+    /** 有沒有載入看圖模組 */
+    var canSee = false
+        private set
+
+    fun loadVision(path: String): Boolean {
+        canSee = LlamaJni.nativeLoadVision(handle, path)
+        return canSee
+    }
 
     private val history = ArrayList<Msg>()
 
@@ -28,6 +37,8 @@ class Llama private constructor(private var handle: Long, private val style: Str
                         .append("<|end_message|>"); effort = true
                 }
                 val tok = when (m.role) { "user" -> "<|message_user|>"; "assistant" -> "<|message_model|>"; else -> "<|message_system|>" }
+                // 圖片自己一個訊息區塊（看圖模組會自動加 <|content_image|>）
+                if (m.image) sb.append(tok).append(LlamaJni.nativeMarker()).append("<|end_message|>")
                 sb.append(tok).append("<|content_text|>").append(m.text).append("<|end_message|>")
                 if (m.role == "assistant") sb.append("<|content_model_end_sampling|>")
             }
@@ -84,6 +95,18 @@ class Llama private constructor(private var handle: Long, private val style: Str
         }
     }
 
+    /** 附一張圖問問題（rgb = w*h*3 像素）。圖片只在這一回合看得到 */
+    fun chatImage(system: String, user: String, rgb: ByteArray, w: Int, h: Int, onPartial: (String) -> Unit): String {
+        val msgs = listOf(Msg("system", system)) + history.takeLast(4) + Msg("user", user, image = true)
+        val prompt = format(msgs, false).toByteArray(Charsets.UTF_8)
+        val out = LlamaJni.nativeGenerateImage(handle, prompt, rgb, w, h, 768, 0.7f, stops, TextCallback { onPartial(decode(it)) })
+            ?: throw IllegalStateException(LlamaJni.nativeLastError())
+        val r = decode(out)
+        history.add(Msg("user", "（傳了一張圖）$user"))
+        history.add(Msg("assistant", r))
+        return r
+    }
+
     /** 不影響聊天紀錄的一次問答 */
     fun once(system: String, user: String): String =
         run(listOf(Msg("system", system), Msg("user", user)), 256, 0f, false) {} ?: throw IllegalStateException("內容太長")
@@ -117,6 +140,9 @@ object LlamaJni {
     external fun nativeLastError(): String
     external fun nativeTemplate(h: Long, roles: Array<String>, contents: Array<ByteArray>): ByteArray?
     external fun nativeGenerate(h: Long, prompt: ByteArray, maxTokens: Int, temp: Float, stops: Array<String>, cb: Llama.TextCallback): ByteArray?
+    external fun nativeLoadVision(h: Long, path: String): Boolean
+    external fun nativeMarker(): String
+    external fun nativeGenerateImage(h: Long, prompt: ByteArray, rgb: ByteArray, w: Int, hgt: Int, maxTokens: Int, temp: Float, stops: Array<String>, cb: Llama.TextCallback): ByteArray?
     external fun nativeCancel(h: Long)
     external fun nativeReset(h: Long)
     external fun nativeFree(h: Long)

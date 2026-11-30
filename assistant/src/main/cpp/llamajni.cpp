@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 #include "llama.h"
+#include "mtmd.h"
+#include "mtmd-helper.h"
 
 #define TAG "llamajni"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -18,6 +20,9 @@ struct Session {
     std::vector<llama_token> past;   // 已經在 KV cache 裡的 token
     std::atomic<bool> cancel{false};
     int n_ctx = 4096;
+    int n_threads = 4;
+    mtmd_context *mctx = nullptr;    // 看圖模組
+    bool dirty = false;              // KV cache 裡有圖片，下次要全部重算
 };
 
 std::string g_error;
@@ -56,6 +61,47 @@ bool decode_tokens(Session *s, const std::vector<llama_token> &toks, size_t from
     return true;
 }
 
+
+// 產生文字直到停止詞／結束；回傳產生的內容
+std::string sample_loop(JNIEnv *env, Session *s, jint max_tokens, jfloat temp, jobjectArray stops, jobject cb) {
+    llama_sampler *smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
+    if (temp <= 0.01f) {
+        llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
+    } else {
+        llama_sampler_chain_add(smpl, llama_sampler_init_top_k(40));
+        llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.95f, 1));
+        llama_sampler_chain_add(smpl, llama_sampler_init_temp(temp));
+        llama_sampler_chain_add(smpl, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+    }
+    jclass cls = env->GetObjectClass(cb);
+    jmethodID onText = env->GetMethodID(cls, "onText", "([B)V");
+    std::vector<std::string> stop;
+    if (stops) for (jsize i = 0; i < env->GetArrayLength(stops); i++)
+        stop.push_back(jstr(env, (jstring) env->GetObjectArrayElement(stops, i)));
+    std::string out;
+    char piece[256];
+    for (int i = 0; i < max_tokens && !s->cancel.load(); i++) {
+        llama_token t = llama_sampler_sample(smpl, s->ctx, -1);
+        if (llama_vocab_is_eog(s->vocab, t)) break;
+        int len = llama_token_to_piece(s->vocab, t, piece, sizeof(piece), 0, true);
+        std::string ps = len > 0 ? std::string(piece, len) : std::string();
+        bool hit = false;
+        for (auto &st : stop) if (!st.empty() && ps == st) { hit = true; break; }
+        if (hit) break;
+        out += ps;
+        if ((int) s->past.size() + 1 >= s->n_ctx) break;
+        llama_batch b = llama_batch_get_one(&t, 1);
+        if (llama_decode(s->ctx, b) != 0) break;
+        s->past.push_back(t);
+        if (i % 2 == 0) {
+            jbyteArray a = tobytes(env, out);
+            env->CallVoidMethod(cb, onText, a);
+            env->DeleteLocalRef(a);
+        }
+    }
+    llama_sampler_free(smpl);
+    return out;
+}
 } // namespace
 
 extern "C" {
@@ -66,6 +112,7 @@ Java_com_gtrans_assistant_LlamaJni_nativeLoad(JNIEnv *env, jobject, jstring path
     if (!inited) { llama_backend_init(); inited = true; }
     auto *s = new Session();
     s->n_ctx = n_ctx;
+    s->n_threads = n_threads;
     llama_model_params mp = llama_model_default_params();
     mp.n_gpu_layers = 0;
     std::string p = jstr(env, path);
@@ -121,6 +168,7 @@ Java_com_gtrans_assistant_LlamaJni_nativeGenerate(JNIEnv *env, jobject, jlong h,
     s->cancel = false;
     std::string prompt = jbytes(env, prompt_bytes);
     llama_memory_t mem = llama_get_memory(s->ctx);
+    if (s->dirty) { llama_memory_clear(mem, true); s->past.clear(); s->dirty = false; }
     // 整段對話每次都從頭斷詞（含開頭 token），跟上次相同的部分會沿用
     int n = -llama_tokenize(s->vocab, prompt.c_str(), (int) prompt.size(), nullptr, 0, true, true);
     std::vector<llama_token> toks(n);
@@ -140,43 +188,60 @@ Java_com_gtrans_assistant_LlamaJni_nativeGenerate(JNIEnv *env, jobject, jlong h,
     }
     s->past = toks;
 
-    llama_sampler *smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
-    if (temp <= 0.01f) {
-        llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
-    } else {
-        llama_sampler_chain_add(smpl, llama_sampler_init_top_k(40));
-        llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.95f, 1));
-        llama_sampler_chain_add(smpl, llama_sampler_init_temp(temp));
-        llama_sampler_chain_add(smpl, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+    return tobytes(env, sample_loop(env, s, max_tokens, temp, stops, cb));
+}
+
+// 載入看圖模組（mmproj）
+JNIEXPORT jboolean JNICALL
+Java_com_gtrans_assistant_LlamaJni_nativeLoadVision(JNIEnv *env, jobject, jlong h, jstring path) {
+    auto *s = reinterpret_cast<Session *>(h);
+    mtmd_context_params p = mtmd_context_params_default();
+    p.use_gpu = false;
+    p.n_threads = s->n_threads;
+    p.print_timings = false;
+    std::string ps = jstr(env, path);
+    s->mctx = mtmd_init_from_file(ps.c_str(), s->model, p);
+    if (!s->mctx) { g_error = "看圖模組載入失敗"; return JNI_FALSE; }
+    return JNI_TRUE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_gtrans_assistant_LlamaJni_nativeMarker(JNIEnv *env, jobject) {
+    return env->NewStringUTF(mtmd_default_marker());
+}
+
+// 帶一張圖的問答：prompt 裡要有一個圖片標記；rgb 是 w*h*3 的像素
+JNIEXPORT jbyteArray JNICALL
+Java_com_gtrans_assistant_LlamaJni_nativeGenerateImage(JNIEnv *env, jobject, jlong h, jbyteArray prompt_bytes,
+                                                      jbyteArray rgb, jint w, jint hgt,
+                                                      jint max_tokens, jfloat temp, jobjectArray stops, jobject cb) {
+    auto *s = reinterpret_cast<Session *>(h);
+    if (!s->mctx) { g_error = "沒有看圖模組"; return nullptr; }
+    s->cancel = false;
+    std::string prompt = jbytes(env, prompt_bytes);
+    std::string px = jbytes(env, rgb);
+    llama_memory_clear(llama_get_memory(s->ctx), true);
+    s->past.clear();
+    s->dirty = true;
+    mtmd_bitmap *bmp = mtmd_bitmap_init((uint32_t) w, (uint32_t) hgt, reinterpret_cast<const unsigned char *>(px.data()));
+    mtmd_input_chunks *chunks = mtmd_input_chunks_init();
+    mtmd_input_text txt;
+    txt.text = prompt.c_str();
+    txt.add_special = true;
+    txt.parse_special = true;
+    const mtmd_bitmap *bmps[1] = {bmp};
+    int r = mtmd_tokenize(s->mctx, chunks, &txt, bmps, 1);
+    mtmd_bitmap_free(bmp);
+    if (r != 0) { mtmd_input_chunks_free(chunks); g_error = "圖片處理失敗"; return nullptr; }
+    if ((int) mtmd_helper_get_n_tokens(chunks) + max_tokens >= s->n_ctx) {
+        mtmd_input_chunks_free(chunks); g_error = "圖片加對話太長"; return nullptr;
     }
-    jclass cls = env->GetObjectClass(cb);
-    jmethodID onText = env->GetMethodID(cls, "onText", "([B)V");
-    std::vector<std::string> stop;
-    if (stops) for (jsize i = 0; i < env->GetArrayLength(stops); i++)
-        stop.push_back(jstr(env, (jstring) env->GetObjectArrayElement(stops, i)));
-    std::string out;
-    char piece[256];
-    for (int i = 0; i < max_tokens && !s->cancel.load(); i++) {
-        llama_token t = llama_sampler_sample(smpl, s->ctx, -1);
-        if (llama_vocab_is_eog(s->vocab, t)) break;
-        int len = llama_token_to_piece(s->vocab, t, piece, sizeof(piece), 0, true);
-        std::string ps = len > 0 ? std::string(piece, len) : std::string();
-        bool hit = false;
-        for (auto &st : stop) if (!st.empty() && ps == st) { hit = true; break; }
-        if (hit) break;
-        out += ps;
-        if ((int) s->past.size() + 1 >= s->n_ctx) break;
-        llama_batch b = llama_batch_get_one(&t, 1);
-        if (llama_decode(s->ctx, b) != 0) break;
-        s->past.push_back(t);
-        if (i % 2 == 0) {
-            jbyteArray a = tobytes(env, out);
-            env->CallVoidMethod(cb, onText, a);
-            env->DeleteLocalRef(a);
-        }
-    }
-    llama_sampler_free(smpl);
-    return tobytes(env, out);
+    llama_pos new_n_past = 0;
+    r = mtmd_helper_eval_chunks(s->mctx, s->ctx, chunks, 0, 0, 512, true, &new_n_past);
+    mtmd_input_chunks_free(chunks);
+    if (r != 0) { g_error = "看圖計算失敗"; return nullptr; }
+    // past 留空：位置由 KV cache 接著算；下次文字對話會因為 dirty 全部重算
+    return tobytes(env, sample_loop(env, s, max_tokens, temp, stops, cb));
 }
 
 JNIEXPORT void JNICALL
@@ -194,6 +259,7 @@ Java_com_gtrans_assistant_LlamaJni_nativeReset(JNIEnv *, jobject, jlong h) {
 JNIEXPORT void JNICALL
 Java_com_gtrans_assistant_LlamaJni_nativeFree(JNIEnv *, jobject, jlong h) {
     auto *s = reinterpret_cast<Session *>(h);
+    if (s->mctx) mtmd_free(s->mctx);
     if (s->ctx) llama_free(s->ctx);
     if (s->model) llama_model_free(s->model);
     delete s;

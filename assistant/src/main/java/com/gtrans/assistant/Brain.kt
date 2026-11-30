@@ -46,9 +46,12 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
     fun load() {
         val path = model.file(ctx).absolutePath
         if (model.gguf) {
-            llama = Llama.load(path, if (model == AiModel.INKLING) "inkling" else null)
+            val l = Llama.load(path, if (model == AiModel.INKLING) "inkling" else null)
+            llama = l
             backendName = "CPU（llama.cpp）"
-            canSee = false
+            // Inkling 的看圖模組有下載就一起載入
+            canSee = model == AiModel.INKLING && ModelStore.isReady(ctx, AiModel.INKLING_VISION) &&
+                runCatching { l.loadVision(AiModel.INKLING_VISION.file(ctx).absolutePath) }.getOrDefault(false)
             canHear = false
             return
         }
@@ -125,7 +128,11 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
      */
     fun ask(text: String, image: ByteArray?, audio: ByteArray?, onPartial: (String) -> Unit): String {
         llama?.let { l ->
-            if (image != null) throw IllegalStateException("這個模型在 App 裡還不能看圖")
+            if (image != null) {
+                if (!l.canSee) throw IllegalStateException("要先在「模型管理」下載 Inkling 看圖模組")
+                val (rgb, w, h) = toRgb(image)
+                return stripThink(l.chatImage(systemPrompt(ctx), text, rgb, w, h) { onPartial(stripThink(it)) }).trim()
+            }
             if (audio != null) throw IllegalStateException("這個模型不能聽聲音")
             val think = model == AiModel.INKLING && Assistant.looksHard(text)
             return stripThink(l.chat(systemPrompt(ctx), text, think) { onPartial(stripThink(it)) }).trim()
@@ -224,6 +231,22 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
         conv = null
         runCatching { engine?.close() }
         engine = null
+    }
+
+    /** JPEG → RGB 像素（最大 1024） */
+    private fun toRgb(jpg: ByteArray): Triple<ByteArray, Int, Int> {
+        var bmp = android.graphics.BitmapFactory.decodeByteArray(jpg, 0, jpg.size) ?: throw IllegalStateException("看不懂這張圖")
+        val scale = 1024f / maxOf(bmp.width, bmp.height)
+        if (scale < 1f) bmp = android.graphics.Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true)
+        val w = bmp.width; val h = bmp.height
+        val px = IntArray(w * h)
+        bmp.getPixels(px, 0, w, 0, 0, w, h)
+        val out = ByteArray(w * h * 3)
+        for (i in px.indices) {
+            val c = px[i]
+            out[i * 3] = (c shr 16 and 0xff).toByte(); out[i * 3 + 1] = (c shr 8 and 0xff).toByte(); out[i * 3 + 2] = (c and 0xff).toByte()
+        }
+        return Triple(out, w, h)
     }
 
     companion object {
