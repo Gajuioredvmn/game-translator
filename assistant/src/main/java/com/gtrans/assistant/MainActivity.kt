@@ -265,8 +265,11 @@ class MainActivity : Activity() {
             }
             main.post {
                 result.onSuccess { full ->
-                    val (shown, actions) = Actions.split(full)
+                    val (shown, all) = Actions.split(full)
+                    val query = all.firstOrNull { it.optString("做") == "查詢" }?.optString("關鍵字")?.trim()
+                    val actions = all.filter { it.optString("做") != "查詢" }
                     val results = actions.map { Actions.run(this, it) }
+                    if (!query.isNullOrEmpty()) main.post { askWebSearch(query) }
                     reply.text = buildString {
                         append(shown.ifEmpty { if (results.isEmpty()) "（沒有回答）" else "" })
                         results.forEach { if (isNotEmpty()) append("\n"); append(it) }
@@ -287,6 +290,56 @@ class MainActivity : Activity() {
         busy = v
         sendBtn.text = if (v) "■" else "➤"
         if (!v) brain?.let { setStatus(readyText(it)) } else setStatus("思考中…（按 ■ 停止）")
+    }
+
+    /** 每次上網前先問使用者 */
+    private fun askWebSearch(q: String) {
+        if (!Prefs.web(this)) return
+        AlertDialog.Builder(this)
+            .setTitle("🌐 要上網查嗎？")
+            .setMessage("只會送出關鍵字：\n「$q」\n\n對話內容、照片、錄音都不會傳出去。")
+            .setPositiveButton("查詢") { _, _ -> runWebSearch(q) }
+            .setNegativeButton("不要") { _, _ ->
+                val m = ChatMsg(false, "好，不查。")
+                messages.add(m); addBubble(m); scrollDown(); ChatLog.save(this, messages)
+            }
+            .setCancelable(false)
+            .show()
+    }
+
+    private fun runWebSearch(q: String) {
+        val b = brain ?: return
+        if (busy) return
+        val reply = ChatMsg(false, "🌐 查詢「$q」中…")
+        messages.add(reply)
+        val bubble = addBubble(reply)
+        scrollDown()
+        setBusy(true)
+        setStatus("上網查詢中…")
+        worker.execute {
+            val result = runCatching {
+                val found = WebSearch.search(q)
+                main.post { bubble.text = "🌐 查到了，整理中…"; setStatus("思考中…（按 ■ 停止）") }
+                b.ask("以下是上網查「$q」的結果：\n\n$found\n\n請根據這些結果，用台灣繁體中文回答使用者剛才的問題，" +
+                    "最後列出用到的來源網址。這次不要再寫查詢動作。", null, null) { partial ->
+                    main.post { bubble.text = Actions.split(partial).first.ifEmpty { "…" }; scrollDown() }
+                }
+            }
+            main.post {
+                result.onSuccess { full ->
+                    val (shown, acts) = Actions.split(full)
+                    val res = acts.filter { it.optString("做") != "查詢" }.map { Actions.run(this, it) }
+                    reply.text = (shown + res.joinToString("") { "\n$it" }).trim().ifEmpty { "（沒有回答）" }
+                    if (Prefs.speak(this) && shown.isNotBlank()) speaker.say(shown)
+                }.onFailure {
+                    reply.text = "⚠️ 查不到：${it.message ?: "請確認手機有連上網路"}"
+                }
+                bubble.text = reply.text
+                setBusy(false)
+                scrollDown()
+                ChatLog.save(this, messages)
+            }
+        }
     }
 
     private fun confirmNewChat() {
@@ -453,7 +506,8 @@ class MainActivity : Activity() {
     // ================= 模型載入 =================
 
     private fun readyText(b: Brain) = buildString {
-        append("離線・${b.model.name}・${b.backendName}")
+        append(if (Prefs.web(this@MainActivity)) "可上網查詢" else "離線")
+        append("・${b.model.name}・${b.backendName}")
         if (b.canSee) append("・看圖")
         if (b.canHear) append("・聽聲音")
     }
@@ -646,6 +700,16 @@ class MainActivity : Activity() {
             setOnCheckedChangeListener { _, v -> Prefs.setSpeak(this@MainActivity, v) }
         }
         col.addView(speak)
+        val web = Switch(this).apply {
+            text = "允許上網查詢（每次查之前會先問你）"; isChecked = Prefs.web(this@MainActivity)
+            setOnCheckedChangeListener { _, v ->
+                Prefs.setWeb(this@MainActivity, v)
+                reloadPrompt()
+                refreshTitle()
+            }
+        }
+        col.addView(web)
+        note(col, "關閉時完全離線。打開後，只有你在 App 裡問問題、而且按了「查詢」才會連網，只送出關鍵字。")
         action(col, "儲存助理設定") {
             Prefs.setName(this, nameEdit.text.toString())
             Prefs.setPersona(this, personaEdit.text.toString().ifBlank { Prefs.DEFAULT_PERSONA })
@@ -706,7 +770,7 @@ class MainActivity : Activity() {
 
         // ---- 隱私 ----
         section(col, "隱私與安全")
-        note(col, "• 模型下載完後完全離線，對話、照片、錄音都只存在這支手機。\n" +
+        note(col, "• 模型下載完後預設完全離線，對話、照片、錄音都只存在這支手機。開了「允許上網查詢」也只送出你同意的關鍵字。\n" +
             "• 沒有任何付款功能；像信用卡號的數字會自動遮成 ****，不會存起來。\n" +
             "• 它能做的手機操作只有：鬧鐘、計時、行程、記住事情、筆記、開 App、練功。")
         action(col, "清除所有對話紀錄") {

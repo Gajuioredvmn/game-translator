@@ -59,6 +59,10 @@ object Prefs {
     fun speak(ctx: Context): Boolean = sp(ctx).getBoolean("speak", false)
     fun setSpeak(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("speak", v).apply()
 
+    /** 允許上網查詢（預設關閉） */
+    fun web(ctx: Context): Boolean = sp(ctx).getBoolean("web", false)
+    fun setWeb(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("web", v).apply()
+
     fun downloadId(ctx: Context, m: AiModel): Long = sp(ctx).getLong("dl_${m.id}", -1L)
     fun setDownloadId(ctx: Context, m: AiModel, id: Long) = sp(ctx).edit().putLong("dl_${m.id}", id).apply()
 

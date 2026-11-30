@@ -162,7 +162,13 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
             sb.append("你是「${Prefs.name(ctx)}」，使用者手機裡的離線個人助理，完全在手機上執行、不連網。\n")
             sb.append("個性與說話方式：${Prefs.persona(ctx)}\n")
             sb.append("一律用台灣繁體中文回答（使用者用其他語言時可以跟著用），簡潔、口語，手機螢幕小，除非使用者要求，否則不要長篇大論。\n")
-            sb.append("你不能上網，遇到需要最新消息（新聞、天氣、股價）的問題要老實說你無法查詢。\n")
+            if (Prefs.web(ctx)) {
+                sb.append("使用者允許你上網查詢。遇到需要最新消息或你不確定的事實（新聞、天氣、價格、近期事件）時，" +
+                    "不要憑記憶回答，只寫一行 <動作>{\"做\":\"查詢\",\"關鍵字\":\"簡短關鍵字\"}</動作> 和一句「我幫你查一下」。" +
+                    "收到查詢結果後，根據結果用自己的話回答，最後列出用到的來源網址；結果裡沒有的就說查不到，不要編。\n")
+            } else {
+                sb.append("你不能上網，遇到需要最新消息（新聞、天氣、股價）的問題要老實說你無法查詢，可以提醒使用者到設定打開「允許上網查詢」。\n")
+            }
             sb.append("現在時間：$now\n")
             val mem = Memory.of(ctx).all()
             if (mem.isNotEmpty()) {
