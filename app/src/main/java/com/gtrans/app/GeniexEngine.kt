@@ -55,14 +55,17 @@ object GeniexStore {
                 // 高通伺服器上 Snapdragon 8 Elite 的名稱是 SM8750-AC（不是 SM8750），依序嘗試
                 val chipsets: List<String?> = if (m.geniexChipset == null) listOf(null)
                 else listOf("SM8750-AC", m.geniexChipset, "SM8750-AB")
-                for (cs in chipsets) {
+                // 晶片名稱 × 量化版本，依序嘗試到成功為止
+                val attempts = chipsets.flatMap { cs -> m.geniexQuants.map { q -> cs to q } }
+                for ((cs, quant) in attempts) {
+                    if (Prefs.geniexReady(app, m)) break
                     var chipsetMissing = false
                     failed = null
                     try {
                     ModelManagerWrapper.pullFlow(
                         ModelPullInput(
                             model_name = name,
-                            precision = m.geniexQuant,
+                            precision = quant,
                             hub = if (cs != null) HubSource.AUTO else HubSource.HUGGINGFACE,
                             chipset = cs,
                         )
@@ -75,15 +78,15 @@ object GeniexStore {
                             }
                             is ModelManagerWrapper.PullEvent.Completed -> Prefs.setGeniexReady(app, m, true)
                             is ModelManagerWrapper.PullEvent.Error -> {
-                                failed = "${e.message}（晶片名稱 $cs）"
-                                if (e.code == CHIPSET_UNAVAILABLE) chipsetMissing = true
+                                failed = "${e.message}（${cs ?: ""} ${quant ?: ""}）"
+                                // 找不到這個晶片或這個量化版本的檔案 → 換下一個組合
+                                chipsetMissing = true
                             }
                         }
                     }
                     } catch (t: Throwable) {
                         // 錯誤也可能用例外丟出來：晶片名稱不對就換下一個，其他錯誤照常回報
-                        failed = "${t.message}（晶片名稱 $cs）"
-                        if (t.message?.contains(CHIPSET_UNAVAILABLE.toString()) != true) throw t
+                        failed = "${t.message}（${cs ?: ""} ${quant ?: ""}）"
                         chipsetMissing = true
                     }
                     if (!chipsetMissing) break
@@ -106,12 +109,13 @@ object GeniexStore {
  * 用高通 GenieX 跑的模型：Qwen3 0.6B（llama.cpp，NPU＋CPU 混合）、Qwen3 4B／8B（高通 NPU 專用版）。
  * 只能在同一條背景執行緒使用。
  */
-class GeniexEngine(ctx: Context, m: ModelChoice) : AutoCloseable {
+class GeniexEngine(ctx: Context, val model: ModelChoice) : AutoCloseable {
 
     private val llm: LlmWrapper
 
     init {
         GeniexStore.ensureSdk(ctx)
+        val m = model
         val name = m.geniexName ?: throw IllegalArgumentException("not a GenieX model")
         llm = runBlocking {
             val paths = ModelManagerWrapper.getPaths(name)
@@ -135,10 +139,12 @@ class GeniexEngine(ctx: Context, m: ModelChoice) : AutoCloseable {
     }
 
     /** 回傳 null 代表中途停止（英文已經換掉）。 */
-    fun generate(system: String, user: String, isWanted: () -> Boolean): String? = runBlocking {
+    fun generate(system: String?, user: String, isWanted: () -> Boolean): String? = runBlocking {
         runCatching { llm.reset() }
+        val msgs = if (system == null) arrayOf(ChatMessage("user", user))
+        else arrayOf(ChatMessage("system", system), ChatMessage("user", user))
         val prompt = llm.applyChatTemplate(
-            arrayOf(ChatMessage("system", system), ChatMessage("user", user)),
+            msgs,
             null,
             false, // 不要「思考」，直接回答
         ).getOrThrow().formattedText

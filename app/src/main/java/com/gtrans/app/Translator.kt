@@ -92,7 +92,7 @@ class Translator(private val ctx: Context) {
         if (model.isGeniex) {
             geniex = GeniexEngine(ctx, model)
             backendName = "高通 NPU"
-            runCatching { geniex?.generate(SYSTEM_PROMPT, "Translate:\nHello.") { true } }
+            runCatching { geniexTranslate("Hello.", emptyMap()) { true } }
             return
         }
         if (model.isMt) {
@@ -187,8 +187,8 @@ class Translator(private val ctx: Context) {
         onPartial: ((String) -> Unit)? = null,
         isWanted: () -> Boolean = { true },
     ): String? {
-        geniex?.let { g ->
-            val out = g.generate(SYSTEM_PROMPT, userMessage(src, glossary), isWanted) ?: return null
+        if (geniex != null) {
+            val out = geniexTranslate(src, glossary, isWanted) ?: return null
             return clean(out, src)
         }
         opus?.let { o ->
@@ -238,6 +238,22 @@ class Translator(private val ctx: Context) {
         }
         error?.let { if (acc.isEmpty()) throw it }
         return clean(synchronized(acc) { acc.toString() }, src)
+    }
+
+    private fun geniexTranslate(src: String, glossary: Map<String, String>, isWanted: () -> Boolean): String? {
+        val g = geniex ?: return null
+        if (!g.model.isHyMt) return g.generate(SYSTEM_PROMPT, userMessage(src, glossary), isWanted)
+        // 騰訊 Hy-MT：沒有系統指令，用它官方的翻譯格式；固定譯名用它的「參考翻譯」格式
+        val sb = StringBuilder()
+        val lower = src.lowercase()
+        val hits = glossary.filterKeys { lower.contains(it.lowercase()) }
+        if (hits.isNotEmpty()) {
+            sb.append("参考下面的翻译：\n")
+            for ((en, zh) in hits) sb.append(en).append(" 翻译成 ").append(zh).append('\n')
+            sb.append('\n')
+        }
+        sb.append("将以下文本翻译为繁体中文，注意只需要输出翻译后的结果，不要额外解释：\n\n").append(src)
+        return g.generate(null, sb.toString(), isWanted)
     }
 
     /** OpusMT 不能接受指令，只能把譯文裡殘留的英文名字換成固定譯名。 */

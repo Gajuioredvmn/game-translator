@@ -20,7 +20,10 @@ enum class ModelChoice(
     val minBytes: Long = 100_000_000L,
     /** 用高通 GenieX 下載與執行的模型（Hugging Face 名稱） */
     val geniexName: String? = null,
-    val geniexQuant: String? = null,
+    /** 依序嘗試的量化版本（找不到就換下一個） */
+    val geniexQuants: List<String?> = listOf(null),
+    /** true = 騰訊混元翻譯模型（Hy-MT），用它專用的翻譯指令格式 */
+    val isHyMt: Boolean = false,
     /** AI Hub 的 NPU 專用模型要指定晶片（Snapdragon 8 Elite = SM8750） */
     val geniexChipset: String? = null,
 ) {
@@ -64,7 +67,7 @@ enum class ModelChoice(
         shortName = "Qwen3 0.6B",
         files = emptyList(),
         geniexName = "unsloth/Qwen3-0.6B-GGUF",
-        geniexQuant = "Q4_0",
+        geniexQuants = listOf("Q4_0"),
     ),
     QWEN4B(
         id = "qwen4b",
@@ -73,6 +76,33 @@ enum class ModelChoice(
         files = emptyList(),
         geniexName = "ai-hub-models/Qwen3-4B-Instruct-2507",
         geniexChipset = "SM8750",
+    ),
+    HYMT15(
+        id = "hymt15",
+        label = "騰訊 Hy-MT1.5 1.8B（翻譯專用，約 1.1 GB）",
+        shortName = "Hy-MT1.5 1.8B",
+        files = emptyList(),
+        geniexName = "tencent/HY-MT1.5-1.8B-GGUF",
+        geniexQuants = listOf("Q4_K_M", "Q8_0"),
+        isHyMt = true,
+    ),
+    HYMT2(
+        id = "hymt2",
+        label = "騰訊 Hy-MT2 1.8B（實驗：最新翻譯專用，可能無法載入，約 1.1 GB）",
+        shortName = "Hy-MT2 1.8B",
+        files = emptyList(),
+        geniexName = "tencent/Hy-MT2-1.8B-GGUF",
+        geniexQuants = listOf("Q4_K_M", "Q8_0"),
+        isHyMt = true,
+    ),
+    HYMT15_7B(
+        id = "hymt15_7b",
+        label = "騰訊 Hy-MT1.5 7B（翻譯專用，品質最好但慢，約 4.5 GB）",
+        shortName = "Hy-MT1.5 7B",
+        files = emptyList(),
+        geniexName = "tencent/HY-MT1.5-7B-GGUF",
+        geniexQuants = listOf("Q4_K_M", "Q4_0", "Q8_0"),
+        isHyMt = true,
     );
     val isGeniex: Boolean get() = geniexName != null
 
