@@ -45,6 +45,11 @@ class WakeService : Service() {
     private var emptyStreak = 0
     private var everHeard = false
     private var heardSound = false
+    /** 這一輪麥克風最大音量（判斷是不是完全收不到聲音） */
+    private var maxRms = -100f
+    private var lastRmsNote = 0L
+    /** 連續幾輪完全沒有聲音進來 */
+    private var deafStreak = 0
 
     /** 狀態給 App 畫面顯示 */
     private fun status(s: String) { main.post { onStatus?.invoke(s) } }
@@ -175,7 +180,15 @@ class WakeService : Service() {
                 status(if (conversing) "👂 在聽，直接說話" else "👂 等你叫「${Prefs.name(this@WakeService)}」")
             }
             override fun onBeginningOfSpeech() { heardSound = true; speechStart = android.os.SystemClock.uptimeMillis() - 300; status("🗣️ 聽到聲音…") }
-            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onRmsChanged(rmsdB: Float) {
+                // 讓你看得到麥克風有沒有收到聲音：一直沒動就是麥克風被別的東西佔走
+                if (rmsdB > maxRms) maxRms = rmsdB
+                val now = android.os.SystemClock.uptimeMillis()
+                if (!heardSound && rmsdB > 4f && now - lastRmsNote > 700) {
+                    lastRmsNote = now
+                    status((if (conversing) "👂 在聽" else "👂 等你叫「${Prefs.name(this@WakeService)}」") + "（🎚️ 收到聲音）")
+                }
+            }
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() { speechEnd = android.os.SystemClock.uptimeMillis() }
             override fun onPartialResults(partialResults: Bundle?) {}
@@ -229,8 +242,10 @@ class WakeService : Service() {
                     }
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> updateNote("沒有麥克風權限，請打開 App 允許")
                     SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                        // 完全沒有聲音進來（音量一直是最低）
+                        if (!heardSound && maxRms < 1f) deafStreak++ else deafStreak = 0
                         // 聲紋鎖自己也在錄音，會跟辨識搶麥克風：一直沒聽到聲音就關掉聲紋鎖
-                        if (ring != null && !heardSound && emptyStreak >= 2) {
+                        if (ring != null && !heardSound && (emptyStreak >= 2 || deafStreak >= 2)) {
                             ring?.stop(); ring = null
                             Prefs.setVoiceLock(this@WakeService, false)
                             status("聲紋鎖跟語音辨識搶麥克風，已自動關閉聲紋鎖")
@@ -238,7 +253,11 @@ class WakeService : Service() {
                         }
                         // 離線辨識一直聽不出字（常見於沒裝中文）：改用手機預設辨識
                         if (++emptyStreak >= 6 && !everHeard && switchToStandard()) return
-                        status(if (conversing) "👂 在聽，直接說話" else "👂 等你叫「${Prefs.name(this@WakeService)}」")
+                        // 離線辨識完全收不到聲音：換手機預設的辨識試試
+                        if (deafStreak >= 3 && !Recog.useStandard(this@WakeService) && switchToStandard()) { deafStreak = 0; return }
+                        if (deafStreak >= 3 && maxRms > -100f) {
+                            status("⚠️ 麥克風收不到聲音：可能被別的 App 佔用（錄影、通話、其他語音助理），或手機的麥克風權限開關被關了")
+                        } else status(if (conversing) "👂 在聽，直接說話" else "👂 等你叫「${Prefs.name(this@WakeService)}」")
                         if (conversing && System.currentTimeMillis() > convIdleDeadline) endConversation(speak = true)
                         if (!conversing && mode == Mode.COMMAND && System.currentTimeMillis() > commandDeadline) mode = Mode.WAKE
                         if (mode == Mode.YESNO && System.currentTimeMillis() > commandDeadline) finishYesNo(false)
@@ -276,6 +295,8 @@ class WakeService : Service() {
         if (lockActive()) { if (ring == null) ring = RingRecorder().takeIf { it.start() } }
         else if (ring != null) { ring?.stop(); ring = null }
         listening = true
+        heardSound = false
+        maxRms = -100f
         runCatching { r.startListening(intent) }.onFailure {
             listening = false
             Log.w(TAG, "startListening", it)
