@@ -85,17 +85,17 @@ class Speaker(ctx: Context) {
     private var finalQueued = false
     private var finalCb: (() -> Unit)? = null
     private var gen = 0
-    private val tts = TextToSpeech(ctx.applicationContext) { status ->
+    private var langSet = false
+    private val tts: TextToSpeech = TextToSpeech(ctx.applicationContext) { status ->
         ready = status == TextToSpeech.SUCCESS
-        if (ready) tts.language = Locale.TAIWAN
     }
 
     init {
         tts.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
             override fun onStart(id: String?) {}
-            override fun onDone(id: String?) = finished(id)
-            @Deprecated("old API") override fun onError(id: String?) = finished(id)
-            override fun onError(id: String?, code: Int) = finished(id)
+            override fun onDone(id: String?) { finished(id) }
+            @Deprecated("old API") override fun onError(id: String?) { finished(id) }
+            override fun onError(id: String?, code: Int) { finished(id) }
         })
     }
 
@@ -123,6 +123,7 @@ class Speaker(ctx: Context) {
         if (last) { finalQueued = true; finalCb = onDone }
         val c = clean(text)
         if (ready && c.isNotEmpty()) {
+            if (!langSet) { tts.language = Locale.TAIWAN; langSet = true }
             pendingCount++
             tts.speak(c, TextToSpeech.QUEUE_ADD, null, "g$gen-${System.nanoTime()}")
         }
