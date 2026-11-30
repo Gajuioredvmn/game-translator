@@ -11,14 +11,16 @@ jobs:
           git clone -q --filter=blob:none https://github.com/google-ai-edge/mediapipe-samples mps
           cd mps
           C=$(git log --all --format=%H -- tools/image_generator_converter/convert.py | head -1)
-          git show $C --stat | head -3
-          git ls-tree -r --name-only $C | grep image_generator_converter
+          P="$C^"
+          git ls-tree -r --name-only $C | grep -q image_generator_converter && P=$C
+          git ls-tree -r --name-only $P | grep image_generator_converter || true
           mkdir -p /tmp/conv
-          for f in $(git ls-tree -r --name-only $C | grep image_generator_converter); do git show $C:$f > /tmp/conv/$(basename $f) 2>/dev/null || git show $C^:$f > /tmp/conv/$(basename $f); done
+          for f in $(git ls-tree -r --name-only $P | grep image_generator_converter); do git show $P:$f > /tmp/conv/$(basename $f); done
           ls -la /tmp/conv; cat /tmp/conv/requirements.txt 2>/dev/null; echo ====; cat /tmp/conv/convert.py
           echo ==== helper
-          H=$(git log --all --format=%H -- codelabs/image_generation_basic/android/finish/app/src/main/java/com/google/mediapipe/examples/imagegeneration/ImageGenerationHelper.kt | head -1)
-          git show $H:codelabs/image_generation_basic/android/finish/app/src/main/java/com/google/mediapipe/examples/imagegeneration/ImageGenerationHelper.kt || git show $H^:codelabs/image_generation_basic/android/finish/app/src/main/java/com/google/mediapipe/examples/imagegeneration/ImageGenerationHelper.kt
+          F=codelabs/image_generation_basic/android/finish/app/src/main/java/com/google/mediapipe/examples/imagegeneration/ImageGenerationHelper.kt
+          H=$(git log --all --format=%H -- $F | head -1)
+          git show $H:$F 2>/dev/null || git show $H^:$F || true
       - name: convert
         run: |
           df -h / | tail -1
