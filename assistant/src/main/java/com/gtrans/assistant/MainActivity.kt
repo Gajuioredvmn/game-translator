@@ -1032,9 +1032,10 @@ class MainActivity : Activity() {
         action(col, if (MessageListener.instance != null) "到通知存取設定" else "開啟通知存取") {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
-        val callOk = checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED
-        note(col, if (callOk) "✅ 已允許接聽電話" else "尚未允許接聽電話")
-        if (!callOk) action(col, "允許接聽電話") { requestPermissions(arrayOf(Manifest.permission.ANSWER_PHONE_CALLS), REQ_CALL) }
+        val phonePerms = arrayOf(Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.CALL_PHONE, Manifest.permission.READ_CONTACTS)
+        val callOk = phonePerms.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+        note(col, if (callOk) "✅ 已允許接聽、撥打電話和讀取聯絡人（說「打給某某」會先問你再撥）" else "尚未允許接聽、撥打電話")
+        if (!callOk) action(col, "允許接聽、撥打電話和讀取聯絡人") { requestPermissions(phonePerms, REQ_CALL) }
 
         section(col, "代為操控")
         note(col, "跟它說「幫我在 LINE 傳『我晚點到』給媽媽」，它會看畫面幫你點、打字。\n" +

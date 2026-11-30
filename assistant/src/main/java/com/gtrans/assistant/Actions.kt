@@ -29,8 +29,13 @@ object Actions {
 - 回覆訊息（直接用通知回覆，會先問使用者）：<動作>{"做":"回訊息","對象":"媽媽","內容":"我晚點到"}</動作>
 - 接聽來電：<動作>{"做":"接電話"}</動作>；拒接或掛斷：<動作>{"做":"掛電話"}</動作>
 - 畫圖（使用者要你畫、生成圖片時）：<動作>{"做":"畫圖","提示詞":"a cute cat wearing knight armor, digital art, highly detailed"}</動作>（提示詞一定要用英文，寫清楚主角、動作、風格）
+- 打電話（一般電話，從聯絡人找）：<動作>{"做":"打電話","對象":"崇哲"}</動作>
+- 導航：<動作>{"做":"導航","地點":"高雄車站"}</動作>
+- 手電筒：<動作>{"做":"手電筒","開關":"開"}</動作>（或 "關"）
+- 音量：<動作>{"做":"音量","調整":"大"}</動作>（"大"、"小"、"靜音"）
 - 代為操控其他 App（要在別的 App 裡幫使用者點按、打字，例如傳訊息、找設定）：<動作>{"做":"操控","目標":"打開 LINE，傳「我晚點到」給媽媽"}</動作>（目標要寫完整、具體）
-規則：只有使用者要求或明顯需要時才寫動作；不確定時間就先問清楚，不要亂猜；動作行之外，用一句話說明你做了什麼。
+規則：有專門的動作（打電話、導航、回訊息…）就用專門的，比「操控」快很多；「操控」只用在其他 App 裡的操作（例如 LINE 通話、找設定）。
+不要自己寫「已開始幫你」「已設定」這類結果文字，App 會自己顯示結果。只有使用者要求或明顯需要時才寫動作；不確定時間就先問清楚，不要亂猜；動作行之外，用一句話說明你做了什麼。
 """
 
     private val TAG = Regex("<動作>([\\s\\S]*?)</動作>")
@@ -126,6 +131,26 @@ object Actions {
                     "✉️ 等你確認要不要傳給${m.sender}"
                 }
             }
+            "打電話" -> Phone.call(ctx, a.getString("對象"))
+            "導航" -> {
+                val place = a.getString("地點")
+                start(ctx, Intent(Intent.ACTION_VIEW, android.net.Uri.parse("google.navigation:q=" + android.net.Uri.encode(place))))
+                "🧭 開始導航到 $place"
+            }
+            "手電筒" -> {
+                val on = a.optString("開關") != "關"
+                val cm = ctx.getSystemService(android.hardware.camera2.CameraManager::class.java)
+                val id = cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }
+                if (id == null) "🔦 這支手機沒有閃光燈" else { cm.setTorchMode(id, on); if (on) "🔦 手電筒開了" else "🔦 手電筒關了" }
+            }
+            "音量" -> {
+                val am = ctx.getSystemService(android.media.AudioManager::class.java)
+                when (a.optString("調整")) {
+                    "靜音" -> { am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_MUTE, android.media.AudioManager.FLAG_SHOW_UI); "🔇 已靜音" }
+                    "小" -> { repeat(3) { am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_LOWER, if (it == 0) android.media.AudioManager.FLAG_SHOW_UI else 0) }; "🔉 音量調小了" }
+                    else -> { am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_UNMUTE, 0); repeat(3) { am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_RAISE, if (it == 0) android.media.AudioManager.FLAG_SHOW_UI else 0) }; "🔊 音量調大了" }
+                }
+            }
             "接電話" -> if (Phone.answer(ctx)) "📞 已接聽" else "📞 沒辦法接聽（請到設定允許「接聽電話」權限）"
             "掛電話" -> if (Phone.decline(ctx)) "📞 已掛斷" else "📞 沒辦法掛斷（請到設定允許「接聽電話」權限）"
             "練功" -> {
@@ -201,8 +226,37 @@ object Report {
     }
 }
 
-/** 接聽、拒接電話 */
+/** 打電話、接聽、拒接 */
 object Phone {
+    /** 從聯絡人找人，問過使用者再撥（沒辦法問就打開撥號畫面讓你自己按） */
+    fun call(ctx: Context, who: String): String {
+        val app = ctx.applicationContext
+        if (app.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            return "📞 要先到「設定 → 讀訊息、接電話」允許讀取聯絡人和撥打電話"
+        val key = who.trim()
+        var name: String? = null
+        var number: String? = null
+        app.contentResolver.query(
+            android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+            arrayOf(android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER),
+            android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " LIKE ?", arrayOf("%$key%"), null,
+        )?.use { c -> if (c.moveToFirst()) { name = c.getString(0); number = c.getString(1) } }
+        val n = number ?: return "📞 聯絡人裡找不到「$key」"
+        val canCall = app.checkSelfPermission(android.Manifest.permission.CALL_PHONE) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!canCall || (AutoPlayService.instance == null && WakeService.instance == null)) {
+            app.startActivity(Intent(Intent.ACTION_DIAL, android.net.Uri.parse("tel:" + android.net.Uri.encode(n))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return "📞 已打開撥號畫面（$name），按撥出就好"
+        }
+        Confirm.ask(app, "要打電話給$name 嗎？") { ok ->
+            if (ok) {
+                runCatching {
+                    app.startActivity(Intent(Intent.ACTION_CALL, android.net.Uri.parse("tel:" + android.net.Uri.encode(n))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }.onFailure { Report.say(app, "撥不出去：${it.message}") }
+            } else Report.say(app, "好，不打")
+        }
+        return "📞 找到$name，等你確認"
+    }
+
     @Suppress("DEPRECATION", "MissingPermission")
     fun answer(ctx: Context): Boolean {
         if (ctx.checkSelfPermission(android.Manifest.permission.ANSWER_PHONE_CALLS) == android.content.pm.PackageManager.PERMISSION_GRANTED) {

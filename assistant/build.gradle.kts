@@ -57,7 +57,13 @@ kotlin {
     }
 }
 
+// MediaPipe 生圖需要完整版 protobuf（完整版也包含精簡版的內容），不要兩個版本打架
+configurations.all {
+    exclude(group = "com.google.protobuf", module = "protobuf-javalite")
+}
+
 dependencies {
+    implementation("com.google.protobuf:protobuf-java:4.26.1")
     // 手機離線 AI（Gemma 4，支援文字、圖片、聲音）
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")

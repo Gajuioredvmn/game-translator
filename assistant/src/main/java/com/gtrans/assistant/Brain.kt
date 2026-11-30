@@ -223,7 +223,10 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
             if (recent.isNotEmpty()) {
                 sb.append("\n上次聊到的內容（參考用）：\n")
                 for (m in recent) {
-                    sb.append(if (m.fromUser) "使用者：" else "你：").append(m.text.take(150).replace('\n', ' ')).append('\n')
+                    // App 顯示的動作結果（⏰📞🤖…開頭的行）不要給 AI，免得它學著自己寫
+                    val t = m.text.lines().filterNot { Regex("^[^\\p{L}\\p{N}「（(\\s]").containsMatchIn(it.trim()) }.joinToString(" ")
+                    if (t.isBlank()) continue
+                    sb.append(if (m.fromUser) "使用者：" else "你：").append(t.take(150)).append('\n')
                 }
             }
             return sb.toString()
