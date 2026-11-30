@@ -291,7 +291,16 @@ object Painter {
         running = true
         Thread {
             val msg = runCatching {
-                val bmp = ImageGen.generate(app, prompt)
+                val bmp = runCatching { ImageGen.generate(app, prompt) }.getOrElse { first ->
+                    // 圖形記憶體被聊天模型佔走：先暫時釋放聊天模型，畫完再載回來
+                    ImageGen.close()
+                    val latch = java.util.concurrent.CountDownLatch(1)
+                    android.os.Handler(android.os.Looper.getMainLooper()).post { Assistant.unload { latch.countDown() } }
+                    latch.await(60, java.util.concurrent.TimeUnit.SECONDS)
+                    try { ImageGen.generate(app, prompt) }
+                    catch (t: Throwable) { throw IllegalStateException(first.message ?: t.message) }
+                    finally { android.os.Handler(android.os.Looper.getMainLooper()).post { Assistant.load(app) {} } }
+                }
                 val f = java.io.File(ChatLog.imageDir(app), "gen_${System.currentTimeMillis()}.png")
                 f.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
                 ImageGen.saveToGallery(app, bmp)

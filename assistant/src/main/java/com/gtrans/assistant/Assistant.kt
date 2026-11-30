@@ -26,9 +26,12 @@ object Assistant {
 
     private val HARD = Regex("認真|仔細|詳細|深入|寫程式|程式碼|程式|code|python|javascript|kotlin|分析|比較|規劃|計畫|推理|數學|證明|翻譯|為什麼|怎麼辦|建議", RegexOption.IGNORE_CASE)
 
-    /** 這個問題要不要交給 12B */
+    /** 看起來是要認真想的難題 */
+    fun looksHard(text: String) = HARD.containsMatchIn(text) || text.length > 120
+
+    /** 這個問題要不要交給「難題模型」 */
     fun isHard(ctx: Context, text: String): Boolean =
-        Prefs.dualActive(ctx) && !smartFailed && (HARD.containsMatchIn(text) || text.length > 120)
+        Prefs.dualActive(ctx) && !smartFailed && looksHard(text)
 
     /** 取得 12B（在 AI 執行緒呼叫；載入失敗就回傳 null，改用平常的） */
     fun smartBrain(ctx: Context): Brain? {
@@ -36,14 +39,15 @@ object Assistant {
         if (smartFailed) return null
         val app = ctx.applicationContext
         val sp = app.getSharedPreferences("assistant", Context.MODE_PRIVATE)
-        sp.edit().putString("loading_model", AiModel.G12B.id).commit()
-        val b = Brain(app, AiModel.G12B)
+        val sm = Prefs.smartModel(app)
+        sp.edit().putString("loading_model", sm.id).commit()
+        val b = Brain(app, sm)
         val r = runCatching { b.load() }
         sp.edit().remove("loading_model").commit()
         return if (r.isSuccess) { smart = b; b } else {
             runCatching { b.close() }
             smartFailed = true
-            Prefs.setLoadError(app, AiModel.G12B, r.exceptionOrNull()?.message ?: "載入失敗")
+            Prefs.setLoadError(app, sm, r.exceptionOrNull()?.message ?: "載入失敗")
             null
         }
     }

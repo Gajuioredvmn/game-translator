@@ -125,7 +125,11 @@ object Prefs {
     /** 雙模型：平常用 E4B（快），難題自動換 12B */
     fun dual(ctx: Context): Boolean = sp(ctx).getBoolean("dual", true)
     fun setDual(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("dual", v).apply()
-    fun dualActive(ctx: Context): Boolean = dual(ctx) && ModelStore.isReady(ctx, AiModel.E4B) && ModelStore.isReady(ctx, AiModel.G12B)
+    /** 雙模型時，難題交給誰（12B 或 Inkling） */
+    fun smartModel(ctx: Context): AiModel =
+        if (sp(ctx).getString("smart", "g12b") == AiModel.INKLING.id) AiModel.INKLING else AiModel.G12B
+    fun setSmartModel(ctx: Context, m: AiModel) = sp(ctx).edit().putString("smart", m.id).apply()
+    fun dualActive(ctx: Context): Boolean = dual(ctx) && ModelStore.isReady(ctx, AiModel.E4B) && ModelStore.isReady(ctx, smartModel(ctx))
     /** 現在平常用的模型 */
     fun primary(ctx: Context): AiModel = if (dualActive(ctx)) AiModel.E4B else model(ctx)
 

@@ -269,10 +269,10 @@ class MainActivity : Activity() {
             val result = runCatching {
                 // 雙模型：難題交給 12B（第一次要等它載入）
                 val use = if (hard) {
-                    if (Assistant.smart == null) main.post { bubble.text = "🧠 換 12B 認真想，第一次要載入一下…"; setStatus("載入 12B 中…") }
+                    if (Assistant.smart == null) main.post { bubble.text = "🧠 換大腦認真想，第一次要載入一下…"; setStatus("載入 ${Prefs.smartModel(this).name} 中…") }
                     Assistant.smartBrain(this) ?: b
                 } else b
-                if (use !== b) main.post { setStatus("12B 思考中…（按 ■ 停止）") }
+                if (use !== b) main.post { setStatus("${use.model.name} 認真想中…（按 ■ 停止）") }
                 use.ask(prompt, image, audio) { partial ->
                     main.post {
                         bubble.text = Actions.split(partial).first.ifEmpty { "…" }
@@ -667,7 +667,7 @@ class MainActivity : Activity() {
     private fun readyText(b: Brain) = buildString {
         append(if (Prefs.web(this@MainActivity)) "可上網查詢" else "離線")
         append("・${b.model.name}")
-        if (Prefs.dualActive(this@MainActivity)) append("（難題用 G12B）")
+        if (Prefs.dualActive(this@MainActivity)) append("（難題用 ${Prefs.smartModel(this@MainActivity).name}）")
         append("・${b.backendName}")
         if (b.canSee) append("・看圖")
         if (b.canHear) append("・聽聲音")
@@ -801,15 +801,28 @@ class MainActivity : Activity() {
         section(col, "模型管理")
         note(col, "每個模型都可以單獨下載、刪除。聊天只會用你選的那一個 AI 模型；聲紋模型是給「只聽我的聲音」用的。")
         col.addView(Switch(this).apply {
-            text = "雙模型：平常用 E4B（反應快），難題自動換 12B"
+            text = "雙模型：平常用 E4B（反應快），難題自動換大腦"
             isChecked = Prefs.dual(this@MainActivity)
             setOnCheckedChangeListener { _, v ->
                 Prefs.setDual(this@MainActivity, v)
                 unloadBrain { ensureLoaded(); showSettings() }
             }
         })
-        note(col, if (Prefs.dualActive(this)) "✅ 雙模型啟用中。說「認真想」「仔細分析」「寫程式」或問很長的問題，會自動交給 12B。"
-            else "要兩個 Gemma 都下載好才會啟用雙模型。")
+        run {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            row.addView(TextView(this).apply { text = "難題交給："; textSize = 14f })
+            val cur = Prefs.smartModel(this)
+            for ((label, m) in listOf("Gemma 12B" to AiModel.G12B, "Inkling 2 Mini" to AiModel.INKLING)) row.addView(TextView(this).apply {
+                text = label; textSize = 14f; setPadding(dp(12), dp(8), dp(12), dp(8))
+                setTextColor(if (cur == m) Color.WHITE else ACCENT_DARK)
+                background = round(if (cur == m) ACCENT_DARK else 0xFFE6F4F1.toInt(), 14)
+                setOnClickListener { Prefs.setSmartModel(this@MainActivity, m); unloadBrain { ensureLoaded(); showSettings() } }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
+            col.addView(row)
+        }
+        val smartName = if (Prefs.smartModel(this) == AiModel.INKLING) "Inkling 2 Mini" else "12B"
+        note(col, if (Prefs.dualActive(this)) "✅ 雙模型啟用中。說「認真想」「仔細分析」「寫程式」或問很長的問題，會自動交給 $smartName。"
+            else "要 E4B 和 $smartName 都下載好才會啟用雙模型。")
         dlTexts.clear()
         val active = Prefs.primary(this)
         for (m in AiModel.entries) {

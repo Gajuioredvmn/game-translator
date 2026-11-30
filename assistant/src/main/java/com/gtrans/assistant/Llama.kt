@@ -15,21 +15,23 @@ class Llama private constructor(private var handle: Long, private val style: Str
     private var stops: Array<String> = emptyArray()
 
     /** 用模型自帶格式組 prompt；模型格式不支援就用通用的 ChatML 格式 */
-    private fun format(msgs: List<Msg>): String {
+    private fun format(msgs: List<Msg>, think: Boolean = false): String {
         if (style == "inkling") {
-            // Inkling 2：思考程度設 0（直接回答，比較快）
-            stops = arrayOf("<|end_message|>", "<|content_model_end_sampling|>", "<|message_user|>", "<|message_system|>")
+            // Inkling 2：平常思考程度 0（直接回答，快）；難題 0.7（先想再答）
+            stops = if (think) arrayOf("<|content_model_end_sampling|>", "<|message_user|>", "<|message_system|>")
+            else arrayOf("<|end_message|>", "<|content_model_end_sampling|>", "<|message_user|>", "<|message_system|>")
             val sb = StringBuilder()
             var effort = false
             for (m in msgs) {
                 if (!effort && m.role != "system") {
-                    sb.append("<|message_system|><|content_text|>Thinking effort level: 0<|end_message|>"); effort = true
+                    sb.append("<|message_system|><|content_text|>Thinking effort level: ").append(if (think) "0.7" else "0")
+                        .append("<|end_message|>"); effort = true
                 }
                 val tok = when (m.role) { "user" -> "<|message_user|>"; "assistant" -> "<|message_model|>"; else -> "<|message_system|>" }
                 sb.append(tok).append("<|content_text|>").append(m.text).append("<|end_message|>")
                 if (m.role == "assistant") sb.append("<|content_model_end_sampling|>")
             }
-            sb.append("<|message_model|><|content_text|>")
+            sb.append(if (think) "<|message_model|>" else "<|message_model|><|content_text|>")
             return sb.toString()
         }
         stops = arrayOf("<|im_end|>", "<|endoftext|>", "<end_of_turn>", "<|eot_id|>")
@@ -46,18 +48,31 @@ class Llama private constructor(private var handle: Long, private val style: Str
     private fun decode(b: ByteArray) = String(b, Charsets.UTF_8).trimEnd('�')
         .replace(Regex("<\\|[a-z_0-9]+\\|>"), "")
 
-    private fun run(msgs: List<Msg>, maxTokens: Int, temp: Float, onPartial: (String) -> Unit): String? {
-        val prompt = format(msgs).toByteArray(Charsets.UTF_8)
-        val out = LlamaJni.nativeGenerate(handle, prompt, maxTokens, temp, stops, TextCallback { onPartial(decode(it)) }) ?: return null
-        return decode(out)
+    private fun raw(b: ByteArray) = String(b, Charsets.UTF_8).trimEnd('\ufffd')
+
+    /** 思考模式：只取正式回答（<|content_text|> 那段），思考過程不顯示 */
+    private fun answerOf(r: String): String? {
+        val i = r.lastIndexOf("<|content_text|>")
+        if (i < 0) return null
+        return r.substring(i + "<|content_text|>".length).substringBefore("<|end_message|>")
+            .replace(Regex("<\\|[a-z_0-9]+\\|>"), "")
+    }
+
+    private fun run(msgs: List<Msg>, maxTokens: Int, temp: Float, think: Boolean = false, onPartial: (String) -> Unit): String? {
+        val prompt = format(msgs, think).toByteArray(Charsets.UTF_8)
+        val cb = TextCallback { b ->
+            if (think) onPartial(answerOf(raw(b)) ?: "（認真想中…）") else onPartial(decode(b))
+        }
+        val out = LlamaJni.nativeGenerate(handle, prompt, maxTokens, temp, stops, cb) ?: return null
+        return if (think) (answerOf(raw(out)) ?: decode(out)) else decode(out)
     }
 
     /** 聊天：會記住前面的對話；太長就自動丟掉最舊的 */
-    fun chat(system: String, user: String, onPartial: (String) -> Unit): String {
+    fun chat(system: String, user: String, think: Boolean = false, onPartial: (String) -> Unit): String {
         history.add(Msg("user", user))
         while (true) {
             val msgs = listOf(Msg("system", system)) + history
-            val r = run(msgs, 768, 0.7f, onPartial)
+            val r = run(msgs, if (think) 2560 else 768, 0.7f, think, onPartial)
             if (r != null) {
                 history.add(Msg("assistant", r))
                 return r
@@ -71,7 +86,7 @@ class Llama private constructor(private var handle: Long, private val style: Str
 
     /** 不影響聊天紀錄的一次問答 */
     fun once(system: String, user: String): String =
-        run(listOf(Msg("system", system), Msg("user", user)), 256, 0f) {} ?: throw IllegalStateException("內容太長")
+        run(listOf(Msg("system", system), Msg("user", user)), 256, 0f, false) {} ?: throw IllegalStateException("內容太長")
 
     fun newChat() {
         history.clear()
@@ -88,7 +103,7 @@ class Llama private constructor(private var handle: Long, private val style: Str
         fun load(path: String, style: String? = null): Llama {
             // Snapdragon 8 Elite：6 顆效能核心給 AI 用
             val threads = (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 6)
-            val h = LlamaJni.nativeLoad(path, 4096, threads)
+            val h = LlamaJni.nativeLoad(path, 8192, threads)
             if (h == 0L) throw IllegalStateException(LlamaJni.nativeLastError())
             return Llama(h, style)
         }

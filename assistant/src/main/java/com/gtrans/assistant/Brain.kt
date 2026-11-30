@@ -127,7 +127,8 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
         llama?.let { l ->
             if (image != null) throw IllegalStateException("這個模型在 App 裡還不能看圖")
             if (audio != null) throw IllegalStateException("這個模型不能聽聲音")
-            return stripThink(l.chat(systemPrompt(ctx), text) { onPartial(stripThink(it)) }).trim()
+            val think = model == AiModel.INKLING && Assistant.looksHard(text)
+            return stripThink(l.chat(systemPrompt(ctx), text, think) { onPartial(stripThink(it)) }).trim()
         }
         if (needReset || conv == null) { needReset = false; newConversation() }
         val c = conv ?: throw IllegalStateException("模型還沒載入")
