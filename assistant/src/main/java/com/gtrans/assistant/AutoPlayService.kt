@@ -455,6 +455,14 @@ class AutoPlayService : AccessibilityService() {
         return true
     }
 
+    /** 直接模擬手指點元件中間（有些 App 的按鈕不吃無障礙點擊） */
+    fun tapNode(n: AccessibilityNodeInfo): Boolean {
+        val r = Rect(); n.getBoundsInScreen(r)
+        if (r.isEmpty) return false
+        tapAt(r.exactCenterX(), r.exactCenterY())
+        return true
+    }
+
     fun setText(n: AccessibilityNodeInfo, text: String): Boolean {
         runCatching { n.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
         val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }

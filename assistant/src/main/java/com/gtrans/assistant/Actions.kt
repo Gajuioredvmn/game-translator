@@ -162,7 +162,14 @@ object Actions {
                     else -> { svc.stopPlay(); "🎮 已停止練功" }
                 }
             }
-            else -> "（看不懂的動作：${a.optString("做")}）"
+            else -> {
+                // AI 自己編的動作名稱（例如「打開 LINE，傳訊息給…」）：當成要操控手機的目標
+                val goal = buildString {
+                    append(a.optString("做"))
+                    a.keys().forEach { k -> if (k != "做") append("，").append(a.optString(k)) }
+                }.trim('，', ' ')
+                if (goal.length >= 2) Agent.start(ctx, goal) else "（看不懂的動作）"
+            }
         }
     }.getOrElse { "⚠️ 動作失敗：${it.message}" }
 
