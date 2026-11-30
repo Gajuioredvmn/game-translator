@@ -57,7 +57,7 @@ object Agent {
     fun start(ctx: Context, goal: String): String {
         val app = ctx.applicationContext
         val svc = AutoPlayService.instance
-            ?: return "🤖 要先到「設定 → 代為操控」開啟無障礙權限，我才能幫你操作手機"
+            ?: return A11y.need(app)
         if (running) return "🤖 我正在做另一件事，說「停止」可以中斷"
         val brain = Assistant.brain ?: return "🤖 模型還沒準備好"
         // 螢幕關著先點亮；鎖著就請使用者解鎖（不能也不會幫你解鎖）

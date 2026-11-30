@@ -39,7 +39,7 @@ object QuickIntent {
         if (!CALL.containsMatchIn(text)) return null
         if (!isLine) return Phone.call(ctx, name)
         // LINE 通話：照固定步驟，失敗再交給 AI 看畫面
-        val svc = AutoPlayService.instance ?: return "🤖 要先到「設定 → AI 練功」開啟無障礙權限，我才能幫你操作 LINE"
+        val svc = AutoPlayService.instance ?: return A11y.need(ctx)
         if (Agent.running || Assistant.busy) return "🤖 我還在忙上一件事"
         Assistant.busy = true
         Thread {

@@ -157,7 +157,7 @@ object Actions {
                 val on = a.optString("開關") != "停止"
                 val svc = AutoPlayService.instance
                 when {
-                    svc == null -> "🎮 請先到「設定 → AI 練功」開啟無障礙權限"
+                    svc == null -> A11y.need(ctx)
                     on -> { svc.startPlay(); "🎮 開始 AI 練功（請先打開遊戲；按畫面上的「停止」可結束）" }
                     else -> { svc.stopPlay(); "🎮 已停止練功" }
                 }
@@ -324,5 +324,17 @@ object Painter {
             }
         }.start()
         return "🎨 開始畫圖，大約 15–30 秒…"
+    }
+}
+
+
+/** 無障礙權限沒開：直接帶使用者去開，並說明常見的卡關原因 */
+object A11y {
+    fun need(ctx: Context): String {
+        runCatching {
+            ctx.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        return "🤖 無障礙權限沒開（每次更新 App，系統都會自動關掉它）。已幫你打開設定：找「離線助理・AI 練功與代為操控」打開。" +
+            "如果開關是灰色按不了：到 設定 → 應用程式 → 離線助理 → 右上角 ⋮ → 「允許受限制的設定」，再回來開。"
     }
 }

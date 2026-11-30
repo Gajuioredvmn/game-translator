@@ -1103,7 +1103,8 @@ class MainActivity : Activity() {
             "3. 回到這裡幫每個按鍵取名字，寫好目標。\n4. 回遊戲按 AI▶，或跟助理說「開始練功」。\n\n" +
             "安全：只在你開始時的那個遊戲裡動作；跳出付款畫面或切到別的 App 會暫停；AI 被規定不准購買、進商店、刪存檔。")
         val on = AutoPlayService.instance != null
-        note(col, if (on) "✅ 無障礙權限已開啟（AI 練功與代為操控）" else "無障礙權限目前未開啟")
+        note(col, if (on) "✅ 無障礙權限已開啟（AI 練功與代為操控）" else "⚠️ 無障礙權限目前未開啟。每次更新 App，系統都會自動關掉它，要再開一次。\n" +
+            "開關是灰色按不了：到 設定 → 應用程式 → 離線助理 → 右上角 ⋮ → 「允許受限制的設定」，再回來開。")
         action(col, if (on) "到無障礙設定關閉" else "到無障礙設定開啟") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
