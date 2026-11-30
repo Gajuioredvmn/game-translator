@@ -24,11 +24,25 @@ object NpuDream {
     private const val EXE = "libstable_diffusion_core.so"
     private const val IDLE_MS = 5 * 60_000L
 
-    enum class Style(val id: String, val label: String, val file: String, val size: String, val negative: String) {
-        REAL("absolutereality", "寫實（Absolute Reality）", "AbsoluteReality", "1.1 GB",
-            "worst quality, low quality, normal quality, poorly drawn, lowres, low resolution, signature, watermarks, ugly, out of focus, error, blurry, unclear photo, bad photo, unrealistic, semi realistic, pixelated, cartoon, anime, cgi, drawing, 2d, 3d, censored, duplicate"),
+    enum class Style(val id: String, val label: String, val file: String, val size: String, val prefix: String, val negative: String, val xl: Boolean = false) {
+        XL_PEOPLE("cyber_realistic_v10_dmd2", "★ 高畫質真人（CyberRealistic XL，1024×1024，最推薦）", "cyber_realistic_v10_dmd2", "4.2 GB",
+            "masterpiece, best quality, RAW photo, photorealistic, highly detailed",
+            "lowres, bad anatomy, bad hands, text, error, missing fingers, extra digit, fewer digits, cropped, worst quality, low quality, normal quality, jpeg artifacts, signature, watermark, username, blurry, cartoon, anime", xl = true),
+        XL_ANIME("illustrious_v16_dmd2", "★ 高畫質動漫（Illustrious XL，1024×1024）", "illustrious_v16_dmd2", "4.2 GB",
+            "masterpiece, best quality, very aesthetic, absurdres",
+            "lowres, bad anatomy, bad hands, missing fingers, extra fingers, bad arms, missing legs, missing arms, poorly drawn face, bad face, fused face, cloned face, extra limbs, ugly fingers, realistic photo, huge eyes, worst face, 2girl, long fingers, disconnected limbs, worst quality, low quality, text, watermark", xl = true),
+        PEOPLE("chilloutmix", "真人照片（ChilloutMix，亞洲人像最自然）", "ChilloutMix", "1.1 GB",
+            "RAW photo, best quality, realistic, photo-realistic, masterpiece, highly detailed face, detailed eyes, natural skin texture, soft lighting",
+            "paintings, cartoon, anime, sketch, lowres, bad anatomy, bad hands, text, error, missing fingers, extra digit, fewer digits, extra fingers, extra arms, extra legs, fused fingers, deformed, disfigured, mutated, cropped, worst quality, low quality, normal quality, jpeg artifacts, signature, watermark, username, blurry, skin spots, acnes, skin blemishes, 2girls, duplicate"),
+        REAL("absolutereality", "寫實風景與物品（Absolute Reality）", "AbsoluteReality", "1.1 GB",
+            "masterpiece, best quality, ultra-detailed, realistic, 8k, sharp focus",
+            "worst quality, low quality, normal quality, poorly drawn, lowres, low resolution, signature, watermarks, ugly, out of focus, error, blurry, unclear photo, bad photo, unrealistic, semi realistic, pixelated, cartoon, anime, cgi, drawing, 2d, 3d, bad anatomy, bad hands, extra fingers, deformed, duplicate"),
+        CHIBI("qteamix", "Q 版可愛（QteaMix）", "QteaMix", "1.1 GB",
+            "chibi, best quality, masterpiece, cute",
+            "lowres, bad anatomy, bad hands, missing fingers, extra fingers, poorly drawn face, bad face, fused face, worst quality, low quality, realistic photo, text, watermark"),
         ANIME("anythingv5", "動漫（Anything V5）", "AnythingV5", "1.1 GB",
-            "worst quality, low quality, normal quality, lowres, bad anatomy, bad hands, error, missing fingers, extra digit, fewer digits, cropped, jpeg artifacts, signature, watermark, username, blurry"),
+            "masterpiece, best quality, ultra-detailed, beautiful detailed eyes",
+            "lowres, bad anatomy, bad hands, missing fingers, extra fingers, bad arms, missing legs, missing arms, poorly drawn face, bad face, fused face, cloned face, fused feet, extra limbs, ugly fingers, realistic photo, huge eyes, worst face, worst quality, low quality, 2girl, long fingers, disconnected limbs, text, watermark"),
     }
 
     /** 這支手機的 NPU 型號對應的模型版本；不是驍龍就不支援 */
@@ -46,19 +60,34 @@ object NpuDream {
 
     fun supported(ctx: Context) = chipSuffix() != null && engineFile(ctx).exists()
 
+    /** SDXL（1024 高畫質）只有 8 Gen 3 / 8 Elite 等級的 NPU 跑得動 */
+    fun xlCapable(): Boolean {
+        val soc = Build.SOC_MODEL.uppercase()
+        return listOf("SM8650", "SM8750", "SM8850", "SM8845").any { soc.startsWith(it) }
+    }
+
+    fun styles(): List<Style> = Style.entries.filter { !it.xl || xlCapable() }
+
     private fun engineFile(ctx: Context) = File(ctx.applicationInfo.nativeLibraryDir, EXE)
     private fun modelsRoot(ctx: Context) = File(ctx.filesDir, "npu_models")
     private fun modelDir(ctx: Context, s: Style) = File(modelsRoot(ctx), s.id)
     private fun sp(ctx: Context) = ctx.getSharedPreferences("assistant", Context.MODE_PRIVATE)
 
     fun isReady(ctx: Context, s: Style) = File(modelDir(ctx, s), ".ready").exists()
-    fun anyReady(ctx: Context) = Style.entries.any { isReady(ctx, it) }
+    fun anyReady(ctx: Context) = styles().any { isReady(ctx, it) }
 
     /** 依提示詞選畫風：有說動漫就用動漫模型（有下載的話） */
     fun pickStyle(ctx: Context, prompt: String): Style? {
-        val wantAnime = Regex("anime|manga|cartoon|chibi|動漫|卡通|二次元|漫畫", RegexOption.IGNORE_CASE).containsMatchIn(prompt)
-        val first = if (wantAnime) Style.ANIME else Style.REAL
-        return if (isReady(ctx, first)) first else Style.entries.firstOrNull { isReady(ctx, it) }
+        val order = when {
+            Regex("anime|manga|cartoon|chibi|illustration|動漫|卡通|二次元|漫畫", RegexOption.IGNORE_CASE).containsMatchIn(prompt) ->
+                if (Regex("chibi|Q版|q版|可愛", RegexOption.IGNORE_CASE).containsMatchIn(prompt))
+                    listOf(Style.CHIBI, Style.XL_ANIME, Style.ANIME, Style.XL_PEOPLE, Style.PEOPLE, Style.REAL)
+                else listOf(Style.XL_ANIME, Style.ANIME, Style.CHIBI, Style.XL_PEOPLE, Style.PEOPLE, Style.REAL)
+            Regex("\\b(girl|woman|women|man|men|boy|lady|person|people|portrait|face|child|kid|selfie)s?\\b|妹|女|男|人", RegexOption.IGNORE_CASE).containsMatchIn(prompt) ->
+                listOf(Style.XL_PEOPLE, Style.PEOPLE, Style.REAL, Style.XL_ANIME, Style.ANIME, Style.CHIBI)
+            else -> listOf(Style.XL_PEOPLE, Style.REAL, Style.PEOPLE, Style.XL_ANIME, Style.ANIME, Style.CHIBI)
+        }
+        return order.firstOrNull { isReady(ctx, it) && (!it.xl || xlCapable()) }
     }
 
     // ---------- 下載 ----------
@@ -68,7 +97,8 @@ object NpuDream {
     fun startDownload(ctx: Context, s: Style) {
         val suffix = chipSuffix() ?: return
         val app = ctx.applicationContext
-        val url = "https://huggingface.co/xororz/sd-qnn/resolve/main/${s.file}_qnn2.28_$suffix.zip"
+        val url = if (s.xl) "https://huggingface.co/xororz/sdxl-qnn/resolve/main/${s.file}_qnn2.28_8gen3.zip"
+            else "https://huggingface.co/xororz/sd-qnn/resolve/main/${s.file}_qnn2.28_$suffix.zip"
         val dest = File(app.getExternalFilesDir(null), "npu_${s.id}.zip").also { it.delete() }
         val dm = app.getSystemService(DownloadManager::class.java)!!
         val id = dm.enqueue(DownloadManager.Request(Uri.parse(url))
@@ -175,7 +205,7 @@ object NpuDream {
         val exe = engineFile(ctx)
         if (!exe.exists()) throw IllegalStateException("這個版本沒有包含 NPU 畫圖引擎")
         val rt = runtimeDir(ctx)
-        val cmd = listOf(exe.absolutePath, "--type", "sd15npu", "--model_dir", modelDir(ctx, s).absolutePath,
+        val cmd = listOf(exe.absolutePath, "--type", if (s.xl) "sdxl" else "sd15npu", "--model_dir", modelDir(ctx, s).absolutePath,
             "--port", PORT.toString(), "--lib_dir", rt.absolutePath)
         val pb = ProcessBuilder(cmd).directory(File(ctx.applicationInfo.nativeLibraryDir)).redirectErrorStream(true)
         pb.environment()["LD_LIBRARY_PATH"] = listOf(rt.absolutePath, "/system/lib64", "/vendor/lib64", "/vendor/lib64/egl").joinToString(":")
@@ -193,7 +223,7 @@ object NpuDream {
             }
         }.apply { isDaemon = true }.start()
         // 等引擎載入模型（第一次比較久）
-        val deadline = System.currentTimeMillis() + 120_000
+        val deadline = System.currentTimeMillis() + 240_000
         while (System.currentTimeMillis() < deadline) {
             if (!p.isAlive) throw IllegalStateException("NPU 引擎啟動失敗：" + lastLog())
             if (healthy()) return
@@ -215,23 +245,32 @@ object NpuDream {
         process = null; serving = null
     }
 
+    /** 模型自帶的建議設定（DMD2 這類快速模型只要幾步） */
+    private fun modelConfig(ctx: Context, s: Style): JSONObject? = runCatching {
+        JSONObject(File(modelDir(ctx, s), "config.json").readText())
+    }.getOrNull()
+    private fun cfgSteps(ctx: Context, s: Style) = modelConfig(ctx, s)?.optDouble("default_steps")?.takeIf { !it.isNaN() }?.toInt()
+    private fun cfgValue(ctx: Context, s: Style) = modelConfig(ctx, s)?.optDouble("default_cfg")?.takeIf { !it.isNaN() }
+    private fun cfgScheduler(ctx: Context, s: Style) = modelConfig(ctx, s)?.optString("default_scheduler")?.takeIf { it.isNotBlank() }
+
     /** 畫一張 512×512（背景執行緒呼叫） */
-    fun generate(ctx: Context, prompt: String, steps: Int = 20): Bitmap = synchronized(lock) {
+    fun generate(ctx: Context, prompt: String, steps: Int = 25): Bitmap = synchronized(lock) {
         val s = pickStyle(ctx, prompt) ?: throw IllegalStateException("要先到「設定 → 模型管理」下載 NPU 畫圖模型")
         main.removeCallbacks(idleStop)
         try {
             ensureRunning(ctx, s)
             val body = JSONObject()
-                .put("prompt", "masterpiece, best quality, $prompt")
+                .put("prompt", s.prefix + ", " + prompt)
                 .put("negative_prompt", s.negative)
-                .put("steps", steps).put("cfg", 7.0).put("scheduler", "dpm")
-                .put("width", 512).put("height", 512)
+                .put("steps", cfgSteps(ctx, s) ?: steps).put("cfg", cfgValue(ctx, s) ?: if (s == Style.PEOPLE) 6.5 else 7.0)
+                .put("scheduler", cfgScheduler(ctx, s) ?: "dpm")
+                .put("width", if (s.xl) 1024 else 512).put("height", if (s.xl) 1024 else 512)
                 .put("show_diffusion_process", false)
                 .put("output_format", "png")
                 .put("seed", (Math.random() * 1_000_000).toLong())
             val c = URL("http://127.0.0.1:$PORT/generate").openConnection() as HttpURLConnection
             c.requestMethod = "POST"; c.doOutput = true
-            c.connectTimeout = 5000; c.readTimeout = 180_000
+            c.connectTimeout = 5000; c.readTimeout = 300_000
             c.setRequestProperty("Content-Type", "application/json")
             c.outputStream.use { it.write(body.toString().toByteArray()) }
             if (c.responseCode != 200) {

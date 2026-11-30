@@ -921,7 +921,7 @@ class MainActivity : Activity() {
         }
         // NPU 畫圖模型（用驍龍 AI 晶片畫）
         npuTexts.clear()
-        if (NpuDream.supported(this)) for (st in NpuDream.Style.entries) {
+        if (NpuDream.supported(this)) for (st in NpuDream.styles()) {
             val box = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = round(Color.WHITE, 12)
@@ -941,7 +941,7 @@ class MainActivity : Activity() {
             val p = NpuDream.poll(this, st)
             when {
                 NpuDream.isReady(this, st) -> {
-                    tv.text = "✅ 已下載。說「幫我畫…」就會用手機的 AI 晶片畫（第一張約半分鐘，之後幾秒一張）"
+                    tv.text = if (st.xl) "✅ 已下載。說「幫我畫…」就會用它畫 1024 高畫質（第一張載入約 1 分鐘）" else "✅ 已下載。說「幫我畫…」就會用手機的 AI 晶片畫（第一張約半分鐘，之後幾秒一張）"
                     small("刪除", 0xFFD9534F.toInt()) { NpuDream.delete(this, st); showSettings() }
                 }
                 p != null && !p.startsWith("下載失敗") -> {
