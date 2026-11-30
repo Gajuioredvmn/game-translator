@@ -3,7 +3,7 @@ package com.gtrans.assistant
 /**
  * llama.cpp 引擎（跑 GGUF 模型，例如 Inkling 2 Mini）。只能在同一條背景執行緒使用。
  */
-class Llama private constructor(private var handle: Long) : AutoCloseable {
+class Llama private constructor(private var handle: Long, private val style: String?) : AutoCloseable {
 
     fun interface TextCallback { fun onText(utf8: ByteArray) }
 
@@ -12,11 +12,31 @@ class Llama private constructor(private var handle: Long) : AutoCloseable {
 
     private val history = ArrayList<Msg>()
 
+    private var stops: Array<String> = emptyArray()
+
     /** 用模型自帶格式組 prompt；模型格式不支援就用通用的 ChatML 格式 */
     private fun format(msgs: List<Msg>): String {
+        if (style == "inkling") {
+            // Inkling 2：思考程度設 0（直接回答，比較快）
+            stops = arrayOf("<|end_message|>", "<|content_model_end_sampling|>", "<|message_user|>", "<|message_system|>")
+            val sb = StringBuilder()
+            var effort = false
+            for (m in msgs) {
+                if (!effort && m.role != "system") {
+                    sb.append("<|message_system|><|content_text|>Thinking effort level: 0<|end_message|>"); effort = true
+                }
+                val tok = when (m.role) { "user" -> "<|message_user|>"; "assistant" -> "<|message_model|>"; else -> "<|message_system|>" }
+                sb.append(tok).append("<|content_text|>").append(m.text).append("<|end_message|>")
+                if (m.role == "assistant") sb.append("<|content_model_end_sampling|>")
+            }
+            sb.append("<|message_model|><|content_text|>")
+            return sb.toString()
+        }
+        stops = arrayOf("<|im_end|>", "<|endoftext|>", "<end_of_turn>", "<|eot_id|>")
         val t = LlamaJni.nativeTemplate(handle, msgs.map { it.role }.toTypedArray(),
             msgs.map { it.text.toByteArray(Charsets.UTF_8) }.toTypedArray())
         if (t != null) return String(t, Charsets.UTF_8)
+        stops = arrayOf("<|im_end|>", "<|im_start|>")
         val sb = StringBuilder()
         for (m in msgs) sb.append("<|im_start|>").append(m.role).append('\n').append(m.text).append("<|im_end|>\n")
         sb.append("<|im_start|>assistant\n")
@@ -24,10 +44,11 @@ class Llama private constructor(private var handle: Long) : AutoCloseable {
     }
 
     private fun decode(b: ByteArray) = String(b, Charsets.UTF_8).trimEnd('�')
+        .replace(Regex("<\\|[a-z_0-9]+\\|>"), "")
 
     private fun run(msgs: List<Msg>, maxTokens: Int, temp: Float, onPartial: (String) -> Unit): String? {
         val prompt = format(msgs).toByteArray(Charsets.UTF_8)
-        val out = LlamaJni.nativeGenerate(handle, prompt, maxTokens, temp, TextCallback { onPartial(decode(it)) }) ?: return null
+        val out = LlamaJni.nativeGenerate(handle, prompt, maxTokens, temp, stops, TextCallback { onPartial(decode(it)) }) ?: return null
         return decode(out)
     }
 
@@ -64,12 +85,12 @@ class Llama private constructor(private var handle: Long) : AutoCloseable {
     }
 
     companion object {
-        fun load(path: String): Llama {
+        fun load(path: String, style: String? = null): Llama {
             // Snapdragon 8 Elite：6 顆效能核心給 AI 用
             val threads = (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 6)
             val h = LlamaJni.nativeLoad(path, 4096, threads)
             if (h == 0L) throw IllegalStateException(LlamaJni.nativeLastError())
-            return Llama(h)
+            return Llama(h, style)
         }
     }
 }
@@ -80,7 +101,7 @@ object LlamaJni {
     external fun nativeLoad(path: String, nCtx: Int, nThreads: Int): Long
     external fun nativeLastError(): String
     external fun nativeTemplate(h: Long, roles: Array<String>, contents: Array<ByteArray>): ByteArray?
-    external fun nativeGenerate(h: Long, prompt: ByteArray, maxTokens: Int, temp: Float, cb: Llama.TextCallback): ByteArray?
+    external fun nativeGenerate(h: Long, prompt: ByteArray, maxTokens: Int, temp: Float, stops: Array<String>, cb: Llama.TextCallback): ByteArray?
     external fun nativeCancel(h: Long)
     external fun nativeReset(h: Long)
     external fun nativeFree(h: Long)

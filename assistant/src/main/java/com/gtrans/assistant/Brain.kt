@@ -46,7 +46,7 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
     fun load() {
         val path = model.file(ctx).absolutePath
         if (model.gguf) {
-            llama = Llama.load(path)
+            llama = Llama.load(path, if (model == AiModel.INKLING) "inkling" else null)
             backendName = "CPU（llama.cpp）"
             canSee = false
             canHear = false

@@ -116,7 +116,7 @@ Java_com_gtrans_assistant_LlamaJni_nativeTemplate(JNIEnv *env, jobject, jlong h,
 // 回傳：產生的文字（UTF-8 bytes）；null = 對話太長（Kotlin 端要刪掉舊內容再試）
 JNIEXPORT jbyteArray JNICALL
 Java_com_gtrans_assistant_LlamaJni_nativeGenerate(JNIEnv *env, jobject, jlong h, jbyteArray prompt_bytes,
-                                               jint max_tokens, jfloat temp, jobject cb) {
+                                               jint max_tokens, jfloat temp, jobjectArray stops, jobject cb) {
     auto *s = reinterpret_cast<Session *>(h);
     s->cancel = false;
     std::string prompt = jbytes(env, prompt_bytes);
@@ -151,13 +151,20 @@ Java_com_gtrans_assistant_LlamaJni_nativeGenerate(JNIEnv *env, jobject, jlong h,
     }
     jclass cls = env->GetObjectClass(cb);
     jmethodID onText = env->GetMethodID(cls, "onText", "([B)V");
+    std::vector<std::string> stop;
+    if (stops) for (jsize i = 0; i < env->GetArrayLength(stops); i++)
+        stop.push_back(jstr(env, (jstring) env->GetObjectArrayElement(stops, i)));
     std::string out;
     char piece[256];
     for (int i = 0; i < max_tokens && !s->cancel.load(); i++) {
         llama_token t = llama_sampler_sample(smpl, s->ctx, -1);
         if (llama_vocab_is_eog(s->vocab, t)) break;
-        int len = llama_token_to_piece(s->vocab, t, piece, sizeof(piece), 0, false);
-        if (len > 0) out.append(piece, len);
+        int len = llama_token_to_piece(s->vocab, t, piece, sizeof(piece), 0, true);
+        std::string ps = len > 0 ? std::string(piece, len) : std::string();
+        bool hit = false;
+        for (auto &st : stop) if (!st.empty() && ps == st) { hit = true; break; }
+        if (hit) break;
+        out += ps;
         if ((int) s->past.size() + 1 >= s->n_ctx) break;
         llama_batch b = llama_batch_get_one(&t, 1);
         if (llama_decode(s->ctx, b) != 0) break;
