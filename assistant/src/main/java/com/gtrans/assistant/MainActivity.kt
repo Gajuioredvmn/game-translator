@@ -1194,6 +1194,8 @@ class MainActivity : Activity() {
     }
 
     private fun switchModel(to: AiModel) {
+        // 手動選模型就關掉雙模型，才會真的用選的那個
+        Prefs.setDual(this, false)
         unloadBrain {
             Prefs.setModel(this, to)
             Prefs.setLoadError(this, to, null)

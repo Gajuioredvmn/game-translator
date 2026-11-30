@@ -173,7 +173,7 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
         c.sendMessageAsync(Contents.of(*parts.toTypedArray()), object : MessageCallback {
             override fun onMessage(message: Message) {
                 val now = android.os.SystemClock.uptimeMillis()
-                val snapshot = synchronized(acc) { acc.append(message.toString()); acc.toString() }
+                val snapshot = stripThink(synchronized(acc) { acc.append(message.toString()); acc.toString() })
                 if (now - lastPush > 80) {
                     lastPush = now
                     runCatching { onPartial(snapshot) }
@@ -194,7 +194,7 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
                 break
             }
         }
-        val out = synchronized(acc) { acc.toString() }
+        val out = stripThink(synchronized(acc) { acc.toString() })
         error?.let { if (out.isEmpty() && !cancelled) throw it }
         return out.trim()
     }
@@ -208,6 +208,14 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
 
     companion object {
         private const val TAG = "Brain"
+
+        /** Qwen 這類模型會先寫 <think>…</think> 的思考過程，不要顯示 */
+        fun stripThink(s: String): String {
+            var t = s.replace(Regex("<think>[\\s\\S]*?</think>"), "")
+            val open = t.indexOf("<think>")
+            if (open >= 0) t = t.substring(0, open)
+            return t.trimStart()
+        }
 
         fun systemPrompt(ctx: Context): String {
             val now = SimpleDateFormat("yyyy年M月d日 EEEE HH:mm", Locale.TAIWAN).format(Date())
