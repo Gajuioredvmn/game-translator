@@ -1,17 +1,30 @@
-name: Probe deps
+name: Probe inkling
 on: push
 jobs:
-  deps:
+  probe:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.14.3"
-      - run: gradle :assistant:dependencies --configuration releaseRuntimeClasspath | grep -i -B3 protobuf | head -80
+      - name: llama.cpp support
+        run: |
+          git clone -q --depth 1 https://github.com/ggml-org/llama.cpp lc
+          cd lc && git log -1 --format="%h %ad"
+          grep -rn -i "inkling" src/llama-arch.cpp | head -5
+          grep -n "llama_chat_apply_template\|llama_memory_seq_rm\|llama_memory_clear\|llama_model_chat_template\|llama_batch_get_one\|llama_tokenize(" include/llama.h | head -20
+          grep -rn -i "inkling" src/llama-chat.cpp | head -10
+      - name: template
+        run: |
+          pip -q install gguf
+          curl -sL -r 0-41943039 -o head.gguf https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF/resolve/main/Inkling-2-Mini-GSQ-RCO-Q2_K_XL.gguf
+          ls -la head.gguf
+          python3 - <<'PY'
+          import struct
+          f=open('head.gguf','rb'); d=f.read()
+          i=d.find(b'tokenizer.chat_template')
+          print('found at',i)
+          if i>0:
+              j=i+len(b'tokenizer.chat_template')
+              t=struct.unpack('<I',d[j:j+4])[0]; ln=struct.unpack('<Q',d[j+4:j+12])[0]
+              print(d[j+12:j+12+min(ln,4000)].decode('utf8','replace'))
+          for k in [b'general.architecture']:
+              i=d.find(k); j=i+len(k); ln=struct.unpack('<Q',d[j+4:j+12])[0]; print(k, d[j+12:j+12+ln])
+          PY
