@@ -8,11 +8,6 @@ jobs:
         run: |
           git clone -q --filter=blob:none https://github.com/google-ai-edge/mediapipe-samples mps
           cd mps
-          git log --all --format="%H %ad" --diff-filter=D -- 'examples/image_generation/android/convert.py' 'examples/image_generation/*convert*' | head
-          C=$(git log --all --format="%H" --diff-filter=D -- 'examples/image_generation/android/convert.py' | head -1)
-          echo "deleted in $C"
-          git show "$C^:examples/image_generation/android/convert.py" > /tmp/convert.py || true
-          git show "$C^" --stat | head -5
-          git ls-tree -r --name-only "$C^" | grep image_generation | head -40
-          echo ======
-          cat /tmp/convert.py
+          git log --all --name-only --format= | grep -i -E "image_gen|diffus" | sort -u | head -60
+          echo ===
+          git log --all --name-only --format= | grep -i "convert" | grep -i py | sort -u | head -30
