@@ -72,18 +72,25 @@ object QuickIntent {
         val friend = svc.findNode(Regex(Regex.escape(name)), exclude = box) ?: return null
         svc.tapNode(friend)
         SystemClock.sleep(1800)
-        // 好友個人頁面的「語音通話」，或聊天室右上角的電話圖示
-        var callBtn = svc.findNode(Regex("^語音通話$|^免費通話$|^Voice call$|^通話$", RegexOption.IGNORE_CASE))
-        if (callBtn == null) {
-            svc.findNode(Regex("通話|Call", RegexOption.IGNORE_CASE))?.let { svc.tapNode(it); SystemClock.sleep(1200) }
-            callBtn = svc.findNode(Regex("^語音通話$|^Voice call$", RegexOption.IGNORE_CASE))
+        // 好友個人頁面的「語音通話」，或聊天室右上角的電話圖示；絕不碰「視訊」
+        val voice = Regex("^(語音通話|免費通話|Voice call|通話)$", RegexOption.IGNORE_CASE)
+        val notVideo = Regex("^(?!.*(視訊|Video)).*(通話|Call)", RegexOption.IGNORE_CASE)
+        if (svc.findNode(voice, self = true) == null) {
+            svc.findNode(notVideo, self = true)?.let { svc.tapNode(it); SystemClock.sleep(1200) }
         }
-        val btn = callBtn ?: return null
+        if (svc.findNode(voice, self = true) == null) return null
         if (!svc.confirm("要用 LINE 打給 $name 嗎？")) return "📞 好，沒有打"
+        SystemClock.sleep(600)
+        // 確認視窗關掉後重新找，點「語音通話」那幾個字本身的位置
+        val btn = svc.findNode(voice, self = true) ?: return null
         svc.tapNode(btn)
         SystemClock.sleep(1500)
-        // 有些版本會再問一次「語音通話／視訊通話」
-        svc.findNode(Regex("^語音通話$|^Voice call$", RegexOption.IGNORE_CASE))?.let { svc.tapNode(it); SystemClock.sleep(1200) }
+        // 有些版本會再跳「語音通話／視訊通話」選單
+        svc.findNode(Regex("^(語音通話|Voice call)$", RegexOption.IGNORE_CASE), self = true)?.let {
+            if (!Regex("通話中|撥號中|呼叫中|Calling", RegexOption.IGNORE_CASE).containsMatchIn(svc.readScreen().text)) {
+                svc.tapNode(it); SystemClock.sleep(1200)
+            }
+        }
         val screen = svc.readScreen().text
         return if (Regex("通話中|撥號中|正在撥打|呼叫中|結束|Calling|End", RegexOption.IGNORE_CASE).containsMatchIn(screen))
             "✅ 已用 LINE 打給$name" else "📞 已按下 LINE 通話，請看一下有沒有接通"

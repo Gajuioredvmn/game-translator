@@ -456,13 +456,15 @@ class AutoPlayService : AccessibilityService() {
     }
 
     /** 找畫面上文字或說明符合的元件（回傳可以點的那一層） */
-    fun findNode(pattern: Regex, exclude: AccessibilityNodeInfo? = null): AccessibilityNodeInfo? {
+    /** self = true：回傳字本身那個節點（點它的位置，不會點到旁邊的按鈕） */
+    fun findNode(pattern: Regex, exclude: AccessibilityNodeInfo? = null, self: Boolean = false): AccessibilityNodeInfo? {
         val root = runCatching { rootInActiveWindow }.getOrNull() ?: return null
         var hit: AccessibilityNodeInfo? = null
         fun walk(n: AccessibilityNodeInfo) {
             if (hit != null || !n.isVisibleToUser) return
             val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
             if (t.isNotEmpty() && pattern.containsMatchIn(t) && !n.isEditable && n != exclude) {
+                if (self) { hit = n; return }
                 var c: AccessibilityNodeInfo? = n
                 while (c != null && !c.isClickable) c = c.parent
                 hit = c ?: n
