@@ -15,6 +15,8 @@ enum class AiModel(
     val sizeText: String,
     /** true = AI 大腦（聊天用）；false = 輔助模型（聲紋） */
     val isLlm: Boolean = true,
+    /** true = GGUF 格式，用 llama.cpp 引擎跑 */
+    val gguf: Boolean = false,
 ) {
     G12B(
         id = "g12b",
@@ -31,6 +33,15 @@ enum class AiModel(
         url = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm",
         minBytes = 2_000_000_000L,
         sizeText = "約 3.7 GB",
+    ),
+    INKLING(
+        id = "inkling2mini",
+        label = "Inkling 2 Mini（美國 Thinking Machines，聰明、速度中等，llama.cpp 引擎）",
+        fileName = "Inkling-2-Mini-GSQ-RCO-Q2_K_XL.gguf",
+        url = "https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF/resolve/main/Inkling-2-Mini-GSQ-RCO-Q2_K_XL.gguf",
+        minBytes = 9_000_000_000L,
+        sizeText = "約 10.4 GB",
+        gguf = true,
     ),
     E2B(
         id = "e2b",

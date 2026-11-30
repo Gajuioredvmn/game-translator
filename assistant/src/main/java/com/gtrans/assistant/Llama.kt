@@ -1,0 +1,87 @@
+package com.gtrans.assistant
+
+/**
+ * llama.cpp 引擎（跑 GGUF 模型，例如 Inkling 2 Mini）。只能在同一條背景執行緒使用。
+ */
+class Llama private constructor(private var handle: Long) : AutoCloseable {
+
+    fun interface TextCallback { fun onText(utf8: ByteArray) }
+
+    /** 一則對話訊息 */
+    data class Msg(val role: String, val text: String)
+
+    private val history = ArrayList<Msg>()
+
+    /** 用模型自帶格式組 prompt；模型格式不支援就用通用的 ChatML 格式 */
+    private fun format(msgs: List<Msg>): String {
+        val t = LlamaJni.nativeTemplate(handle, msgs.map { it.role }.toTypedArray(),
+            msgs.map { it.text.toByteArray(Charsets.UTF_8) }.toTypedArray())
+        if (t != null) return String(t, Charsets.UTF_8)
+        val sb = StringBuilder()
+        for (m in msgs) sb.append("<|im_start|>").append(m.role).append('\n').append(m.text).append("<|im_end|>\n")
+        sb.append("<|im_start|>assistant\n")
+        return sb.toString()
+    }
+
+    private fun decode(b: ByteArray) = String(b, Charsets.UTF_8).trimEnd('�')
+
+    private fun run(msgs: List<Msg>, maxTokens: Int, temp: Float, onPartial: (String) -> Unit): String? {
+        val prompt = format(msgs).toByteArray(Charsets.UTF_8)
+        val out = LlamaJni.nativeGenerate(handle, prompt, maxTokens, temp, TextCallback { onPartial(decode(it)) }) ?: return null
+        return decode(out)
+    }
+
+    /** 聊天：會記住前面的對話；太長就自動丟掉最舊的 */
+    fun chat(system: String, user: String, onPartial: (String) -> Unit): String {
+        history.add(Msg("user", user))
+        while (true) {
+            val msgs = listOf(Msg("system", system)) + history
+            val r = run(msgs, 768, 0.7f, onPartial)
+            if (r != null) {
+                history.add(Msg("assistant", r))
+                return r
+            }
+            // 對話太長：刪掉最舊的一來一回
+            if (history.size <= 1) throw IllegalStateException("問題太長了，請縮短一點")
+            history.removeAt(0)
+            if (history.isNotEmpty() && history[0].role == "assistant") history.removeAt(0)
+        }
+    }
+
+    /** 不影響聊天紀錄的一次問答 */
+    fun once(system: String, user: String): String =
+        run(listOf(Msg("system", system), Msg("user", user)), 256, 0f) {} ?: throw IllegalStateException("內容太長")
+
+    fun newChat() {
+        history.clear()
+        LlamaJni.nativeReset(handle)
+    }
+
+    fun cancel() { if (handle != 0L) LlamaJni.nativeCancel(handle) }
+
+    override fun close() {
+        if (handle != 0L) { LlamaJni.nativeFree(handle); handle = 0 }
+    }
+
+    companion object {
+        fun load(path: String): Llama {
+            // Snapdragon 8 Elite：6 顆效能核心給 AI 用
+            val threads = (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 6)
+            val h = LlamaJni.nativeLoad(path, 4096, threads)
+            if (h == 0L) throw IllegalStateException(LlamaJni.nativeLastError())
+            return Llama(h)
+        }
+    }
+}
+
+/** JNI 介面（對應 llamajni.cpp） */
+object LlamaJni {
+    init { System.loadLibrary("llamajni") }
+    external fun nativeLoad(path: String, nCtx: Int, nThreads: Int): Long
+    external fun nativeLastError(): String
+    external fun nativeTemplate(h: Long, roles: Array<String>, contents: Array<ByteArray>): ByteArray?
+    external fun nativeGenerate(h: Long, prompt: ByteArray, maxTokens: Int, temp: Float, cb: Llama.TextCallback): ByteArray?
+    external fun nativeCancel(h: Long)
+    external fun nativeReset(h: Long)
+    external fun nativeFree(h: Long)
+}

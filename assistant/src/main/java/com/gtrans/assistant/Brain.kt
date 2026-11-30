@@ -28,6 +28,8 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
 
     private var engine: Engine? = null
     private var conv: Conversation? = null
+    /** GGUF 模型用 llama.cpp */
+    private var llama: Llama? = null
 
     var backendName = ""
         private set
@@ -43,6 +45,13 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
 
     fun load() {
         val path = model.file(ctx).absolutePath
+        if (model.gguf) {
+            llama = Llama.load(path)
+            backendName = "CPU（llama.cpp）"
+            canSee = false
+            canHear = false
+            return
+        }
         val cache = ctx.cacheDir.path
         data class Try(val name: String, val see: Boolean, val hear: Boolean, val make: () -> EngineConfig)
         val fast = SpeculativeDecodingConfig(mode = SpeculativeDecodingMode.ADAPTIVE)
@@ -90,6 +99,7 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
 
     /** 開新對話（記憶、個性改了也要重開，AI 才會用新的設定）。 */
     fun newConversation() {
+        llama?.let { it.newChat(); return }
         val e = engine ?: return
         runCatching { conv?.close() }
         conv = e.createConversation(
@@ -105,6 +115,7 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
 
     fun cancel() {
         cancelled = true
+        llama?.cancel()
         runCatching { conv?.cancelProcess() }
     }
 
@@ -113,6 +124,11 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
      * 回傳完整回答；被中止回傳目前為止的內容。
      */
     fun ask(text: String, image: ByteArray?, audio: ByteArray?, onPartial: (String) -> Unit): String {
+        llama?.let { l ->
+            if (image != null) throw IllegalStateException("這個模型在 App 裡還不能看圖")
+            if (audio != null) throw IllegalStateException("這個模型不能聽聲音")
+            return stripThink(l.chat(systemPrompt(ctx), text) { onPartial(stripThink(it)) }).trim()
+        }
         if (needReset || conv == null) { needReset = false; newConversation() }
         val c = conv ?: throw IllegalStateException("模型還沒載入")
         val parts = ArrayList<Content>()
@@ -142,6 +158,7 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
      */
     fun oneShot(system: String, user: String, image: ByteArray? = null): String {
         if (image != null && !canSee) throw IllegalStateException("這個模型在你的手機上目前不能看圖")
+        llama?.let { return stripThink(it.once(system, user)).trim() }
         val e = engine ?: throw IllegalStateException("模型還沒載入")
         val cfg = ConversationConfig(
             systemInstruction = Contents.of(system),
@@ -200,6 +217,8 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
     }
 
     override fun close() {
+        runCatching { llama?.close() }
+        llama = null
         runCatching { conv?.close() }
         conv = null
         runCatching { engine?.close() }
