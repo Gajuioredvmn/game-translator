@@ -1,13 +1,44 @@
-name: Probe
+name: Convert SD
 on: push
+permissions:
+  contents: write
 jobs:
-  probe:
+  convert:
     runs-on: ubuntu-latest
     steps:
-      - name: find converter
+      - name: get converter
         run: |
           git clone -q --filter=blob:none https://github.com/google-ai-edge/mediapipe-samples mps
           cd mps
-          git log --all --name-only --format= | grep -i -E "image_gen|diffus" | sort -u | head -60
-          echo ===
-          git log --all --name-only --format= | grep -i "convert" | grep -i py | sort -u | head -30
+          C=$(git log --all --format=%H -- tools/image_generator_converter/convert.py | head -1)
+          git show $C --stat | head -3
+          git ls-tree -r --name-only $C | grep image_generator_converter
+          mkdir -p /tmp/conv
+          for f in $(git ls-tree -r --name-only $C | grep image_generator_converter); do git show $C:$f > /tmp/conv/$(basename $f) 2>/dev/null || git show $C^:$f > /tmp/conv/$(basename $f); done
+          ls -la /tmp/conv; cat /tmp/conv/requirements.txt 2>/dev/null; echo ====; cat /tmp/conv/convert.py
+          echo ==== helper
+          H=$(git log --all --format=%H -- codelabs/image_generation_basic/android/finish/app/src/main/java/com/google/mediapipe/examples/imagegeneration/ImageGenerationHelper.kt | head -1)
+          git show $H:codelabs/image_generation_basic/android/finish/app/src/main/java/com/google/mediapipe/examples/imagegeneration/ImageGenerationHelper.kt || git show $H^:codelabs/image_generation_basic/android/finish/app/src/main/java/com/google/mediapipe/examples/imagegeneration/ImageGenerationHelper.kt
+      - name: convert
+        run: |
+          df -h / | tail -1
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
+          df -h / | tail -1
+          python3 -m venv /tmp/venv && . /tmp/venv/bin/activate
+          pip -q install torch --index-url https://download.pytorch.org/whl/cpu
+          pip -q install typing_extensions numpy Pillow requests pytorch_lightning absl-py safetensors
+          curl -sL -o /tmp/sd.ckpt https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-v1-5/resolve/main/v1-5-pruned-emaonly.ckpt
+          ls -la /tmp/sd.ckpt
+          cd /tmp/conv && python3 convert.py --ckpt_path /tmp/sd.ckpt --output_path /tmp/bins 2>&1 | tail -20
+          rm /tmp/sd.ckpt
+          ls /tmp/bins | head; ls /tmp/bins | wc -l; du -sh /tmp/bins
+          cd /tmp && tar cf sd15.tar -C /tmp bins && ls -la sd15.tar
+          split -b 1900m -d sd15.tar sd15.tar.part && ls -la sd15.tar.part*
+      - name: publish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: sd15-model
+          name: 生圖模型（Stable Diffusion 1.5，MediaPipe 格式）
+          body: 離線助理的生圖模型檔，App 會自動下載，不用手動下載。
+          files: /tmp/sd15.tar.part*
+          make_latest: false
