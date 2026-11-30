@@ -1,4 +1,4 @@
-name: Probe mtmd
+name: Probe mtmd2
 on: push
 jobs:
   probe:
@@ -7,12 +7,10 @@ jobs:
       - run: |
           git clone -q --depth 1 https://github.com/ggml-org/llama.cpp lc
           cd lc
-          echo "=== CMake"; cat tools/mtmd/CMakeLists.txt
-          echo "=== tools CMake"; cat tools/CMakeLists.txt | head -50
-          echo "=== mtmd.h"; grep -n "MTMD_API" tools/mtmd/mtmd.h | head -60
-          echo "=== helper"; grep -n "MTMD_API" tools/mtmd/mtmd-helper.h | head -30
-          echo "=== params"; sed -n '/struct mtmd_context_params {/,/};/p' tools/mtmd/mtmd.h
-          echo "=== input_text"; sed -n '/struct mtmd_input_text {/,/};/p' tools/mtmd/mtmd.h
-          echo "=== inkling in mtmd"; grep -rn -i "inkling" tools/mtmd/*.cpp tools/mtmd/models/*.cpp 2>/dev/null | head -20
+          sed -n '140,150p;320,352p' tools/mtmd/mtmd.h
+          echo ===; sed -n '160,200p' tools/mtmd/mtmd-helper.h
+          echo ===; grep -n "LLAMA_BUILD_MTMD\|vendor::stb\|add_subdirectory(vendor\|LLAMA_SUBPROCESS" CMakeLists.txt | head
+          echo ===; grep -n -i "marker\|unused_200054\|content_image" tools/mtmd/models/inkling2v.cpp tools/mtmd/mtmd.cpp | grep -i inkling -A2 | head -20
+          grep -n "PROJECTOR_TYPE_INKLING" -A6 tools/mtmd/mtmd.cpp | head -30
       - run: |
           curl -s "https://huggingface.co/api/models/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF/tree/main" | python3 -c "import sys,json;[print(f['path'],f.get('size')) for f in json.load(sys.stdin)]"
