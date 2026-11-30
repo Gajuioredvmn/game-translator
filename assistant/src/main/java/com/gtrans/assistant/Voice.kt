@@ -125,7 +125,13 @@ class Speaker(ctx: Context) {
         if (ready && c.isNotEmpty()) {
             if (!langSet) { tts.language = Locale.TAIWAN; langSet = true }
             pendingCount++
-            tts.speak(c, TextToSpeech.QUEUE_ADD, null, "g$gen-${System.nanoTime()}")
+            val r = tts.speak(c, TextToSpeech.QUEUE_ADD, null, "g$gen-${System.nanoTime()}")
+            // 唸不出來（沒有中文語音）不會有回呼，要自己算完成，不然會一直卡住不聽
+            if (r != TextToSpeech.SUCCESS) pendingCount--
+            else {
+                val g = gen
+                main.postDelayed({ if (g == gen && pendingCount > 0) { pendingCount--; check() } }, 4000L + c.length * 250L)
+            }
         }
         check()
     }

@@ -87,6 +87,7 @@ class MainActivity : Activity() {
         speaker.shutdown()
         Painter.onDone = null
         ChatLog.onChange = null
+        WakeService.onStatus = null
         runCatching { dictation?.destroy() }
         // 背景喚醒沒開的話，關掉 App 就釋放模型佔用的記憶體
         if (WakeService.instance == null && !Agent.running) Assistant.unload {}
@@ -1254,6 +1255,8 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         refreshConvButton()
+        // 語音對話的狀態（在聽、聽到什麼、出錯）顯示在標題下面
+        WakeService.onStatus = { st -> if (!busy) setStatus(st) }
         // 背景語音對話寫進紀錄時，畫面跟著更新
         ChatLog.onChange = {
             if (!busy) {

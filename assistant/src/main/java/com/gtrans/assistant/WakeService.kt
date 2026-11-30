@@ -41,6 +41,23 @@ class WakeService : Service() {
 
     /** 聲紋鎖：自己錄音交給辨識，才能比對是不是你 */
     private var ring: RingRecorder? = null
+    /** 連續沒聽到東西的次數（用來判斷辨識是不是壞了） */
+    private var emptyStreak = 0
+    private var everHeard = false
+
+    /** 狀態給 App 畫面顯示 */
+    private fun status(s: String) { main.post { onStatus?.invoke(s) } }
+
+    /** 離線辨識一直沒結果：改用手機預設的語音辨識 */
+    private fun switchToStandard(): Boolean {
+        if (Recog.useStandard(this)) return false
+        Recog.markStandard(this)
+        runCatching { recognizer?.destroy() }
+        recognizer = null
+        status("改用手機的語音辨識…")
+        main.post { setupRecognizer() }
+        return true
+    }
     private var speechStart = 0L
     private var speechEnd = 0L
     /** App 裡按住 🎤 錄音時，先把麥克風讓出來 */
@@ -152,8 +169,11 @@ class WakeService : Service() {
         }
         val r = Recog.create(this)
         r.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) { errorStreak = 0; speechStart = android.os.SystemClock.uptimeMillis() }
-            override fun onBeginningOfSpeech() { speechStart = android.os.SystemClock.uptimeMillis() - 300 }
+            override fun onReadyForSpeech(params: Bundle?) {
+                errorStreak = 0; speechStart = android.os.SystemClock.uptimeMillis()
+                status(if (conversing) "👂 在聽，直接說話" else "👂 等你叫「${Prefs.name(this@WakeService)}」")
+            }
+            override fun onBeginningOfSpeech() { speechStart = android.os.SystemClock.uptimeMillis() - 300; status("🗣️ 聽到聲音…") }
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() { speechEnd = android.os.SystemClock.uptimeMillis() }
@@ -165,7 +185,13 @@ class WakeService : Service() {
                 val end = if (speechEnd > speechStart) speechEnd else android.os.SystemClock.uptimeMillis()
                 val audio = ring?.slice(speechStart, end)
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                if (norm(text).isEmpty()) { listenLater(100); return }
+                if (norm(text).isEmpty()) {
+                    if (++emptyStreak >= 5 && !everHeard && switchToStandard()) return
+                    listenLater(100); return
+                }
+                emptyStreak = 0
+                everHeard = true
+                status("聽到：$text")
                 if (lockActive()) {
                     // 聲紋鎖：不是你的聲音就不理（判斷不了也不理，安全第一）
                     if (audio != null && RingRecorder.isSilent(audio)) {
@@ -193,17 +219,18 @@ class WakeService : Service() {
                         if (!Recog.useStandard(this@WakeService)) {
                             // 離線辨識沒有中文：改用手機預設的語音辨識，馬上能用
                             runCatching { recognizer?.triggerModelDownload(recognizeIntent()) }
-                            Recog.markStandard(this@WakeService)
-                            runCatching { recognizer?.destroy() }
-                            recognizer = null
-                            main.post { setupRecognizer() }
+                            switchToStandard()
                         } else {
+                            status("⚠️ 語音辨識不支援中文")
                             updateNote("語音辨識不支援中文，請到手機設定加入「中文（台灣）」語音")
                             listenLater(30_000)
                         }
                     }
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> updateNote("沒有麥克風權限，請打開 App 允許")
                     SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                        // 離線辨識一直聽不出字（常見於沒裝中文）：改用手機預設辨識
+                        if (++emptyStreak >= 6 && !everHeard && switchToStandard()) return
+                        status(if (conversing) "👂 在聽，直接說話" else "👂 等你叫「${Prefs.name(this@WakeService)}」")
                         if (conversing && System.currentTimeMillis() > convIdleDeadline) endConversation(speak = true)
                         if (!conversing && mode == Mode.COMMAND && System.currentTimeMillis() > commandDeadline) mode = Mode.WAKE
                         if (mode == Mode.YESNO && System.currentTimeMillis() > commandDeadline) finishYesNo(false)
@@ -211,6 +238,8 @@ class WakeService : Service() {
                     }
                     else -> {
                         errorStreak++
+                        status("⚠️ 語音辨識出錯（代碼 $error），重試中")
+                        if (errorStreak >= 3 && !everHeard && switchToStandard()) return
                         listenLater(minOf(10_000L, 500L * errorStreak))
                     }
                 }
@@ -413,6 +442,8 @@ class WakeService : Service() {
 
     companion object {
         @Volatile var instance: WakeService? = null
+        /** App 畫面開著時顯示語音狀態 */
+        @Volatile var onStatus: ((String) -> Unit)? = null
         private const val TAG = "WakeService"
         private const val CHANNEL = "wake"
         private const val NOTE_ID = 7
