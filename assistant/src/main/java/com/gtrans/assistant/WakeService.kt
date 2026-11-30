@@ -228,6 +228,17 @@ class WakeService : Service() {
         listening = false
     }
 
+    /** 喊到名字就把螢幕點亮（鎖定畫面還是要你自己解鎖） */
+    @Suppress("DEPRECATION")
+    private fun wakeScreen() {
+        val pm = getSystemService(PowerManager::class.java) ?: return
+        if (pm.isInteractive) return
+        runCatching {
+            pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "assistant:screen")
+                .acquire(8000)
+        }
+    }
+
     /** App 裡要錄音時先讓出麥克風 */
     fun holdMic(hold: Boolean) = main.post {
         micHeld = hold
@@ -262,11 +273,12 @@ class WakeService : Service() {
         }
     }
 
-    private fun norm(s: String) = s.replace(Regex("[\\s，。,.!！?？、]"), "")
+    private fun norm(s: String) = s.replace(Regex("[\\s，。,.!！?？、]"), "").lowercase()
 
     private fun onHeard(raw: String) {
         val text = norm(raw)
         if (text.isEmpty()) { listenLater(100); return }
+        if (mode == Mode.WAKE) updateNote("聽到：${raw.take(30)}")
         when (mode) {
             Mode.YESNO -> {
                 when {
@@ -285,6 +297,7 @@ class WakeService : Service() {
                 val at = findName(text, name)
                 if (at < 0) { listenLater(100); return }
                 val cmd = text.substring(at + name.length)
+                wakeScreen()
                 if (cmd.length < 2) {
                     mode = Mode.COMMAND
                     commandDeadline = System.currentTimeMillis() + 8000

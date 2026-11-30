@@ -83,6 +83,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         speaker.shutdown()
+        runCatching { dictation?.destroy() }
         // 背景喚醒沒開的話，關掉 App 就釋放模型佔用的記憶體
         if (WakeService.instance == null && !Agent.running) Assistant.unload {}
         super.onDestroy()
@@ -380,6 +381,12 @@ class MainActivity : Activity() {
         }
     }
 
+    // 按住 🎤：先用手機內建的離線語音辨識轉成文字（比讓 AI 直接聽準確），沒有離線辨識才改用 AI 聽
+    private var dictation: android.speech.SpeechRecognizer? = null
+    private var dictating = false
+    private var dictationText = ""
+    private var sendOnResult = false
+
     private fun startRecording() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
@@ -390,16 +397,79 @@ class MainActivity : Activity() {
             Toast.makeText(this, if (busy) "等它回答完" else "模型還沒準備好", Toast.LENGTH_SHORT).show()
             return
         }
-        if (!b.canHear) {
-            Toast.makeText(this, "這個模型在你的手機上不能聽聲音，請用打字", Toast.LENGTH_LONG).show()
-            return
-        }
         speaker.stop()
         WakeService.instance?.holdMic(true)
-        recorder = Recorder().also { runCatching { it.start() } }
         micBtn.text = "🔴"
-        setStatus("錄音中…放開就送出")
-        tickLevel()
+        setStatus("聽你說…放開就送出")
+        if (android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+            startDictation()
+        } else if (b.canHear) {
+            recorder = Recorder().also { runCatching { it.start() } }
+            tickLevel()
+        } else {
+            WakeService.instance?.holdMic(false)
+            micBtn.text = "🎤"
+            Toast.makeText(this, "這支手機沒有離線語音辨識，請用打字", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun dictationIntent() = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "zh-TW")
+        .putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+        .putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        .putExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 4000L)
+        .putExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 4000L)
+
+    private fun startDictation() {
+        val r = dictation ?: android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(this).also { dictation = it }
+        dictationText = ""
+        sendOnResult = false
+        dictating = true
+        r.setRecognitionListener(object : android.speech.RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) { micBtn.alpha = (0.6f + rmsdB / 25f).coerceIn(0.6f, 1f) }
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+            override fun onPartialResults(partial: Bundle?) {
+                partial?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    ?.takeIf { it.isNotBlank() }?.let { dictationText = it; input.setText(it) }
+            }
+            override fun onResults(results: Bundle?) {
+                results?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    ?.takeIf { it.isNotBlank() }?.let { dictationText = it }
+                finishDictation()
+            }
+            override fun onError(error: Int) {
+                if (error == android.speech.SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
+                    error == android.speech.SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED) {
+                    runCatching { dictation?.triggerModelDownload(dictationIntent()) }
+                    Toast.makeText(this@MainActivity, "要先下載「中文（台灣）」離線語音，已幫你打開下載", Toast.LENGTH_LONG).show()
+                    dictationText = ""
+                }
+                finishDictation()
+            }
+        })
+        runCatching { r.startListening(dictationIntent()) }.onFailure { finishDictation() }
+    }
+
+    private fun finishDictation() {
+        if (!dictating) return
+        dictating = false
+        micBtn.text = "🎤"
+        micBtn.alpha = 1f
+        WakeService.instance?.holdMic(false)
+        brain?.let { setStatus(readyText(it)) }
+        val t = dictationText.trim()
+        input.setText("")
+        if (t.isEmpty()) {
+            Toast.makeText(this, "沒聽到，按住 🎤 說話，說完再放開", Toast.LENGTH_SHORT).show()
+            return
+        }
+        // 直接送出（泡泡裡會顯示聽到的字）
+        send(Safety.maskCards(t), null, null, null)
     }
 
     private fun tickLevel() {
@@ -409,6 +479,11 @@ class MainActivity : Activity() {
     }
 
     private fun stopRecording(send: Boolean) {
+        if (dictating) {
+            if (!send) { runCatching { dictation?.cancel() }; dictationText = ""; finishDictation() }
+            else runCatching { dictation?.stopListening() } // 等辨識結果回來再送出
+            return
+        }
         val r = recorder ?: return
         recorder = null
         micBtn.text = "🎤"
@@ -777,7 +852,16 @@ class MainActivity : Activity() {
         section(col, "背景喚醒（不用動手）")
         note(col, "打開後喊助理的名字（現在是「${Prefs.name(this)}」）就能叫醒它，例如「${Prefs.name(this)}，明天七點叫我」。" +
             "用手機內建的離線語音辨識，聲音不會傳出去。名字建議取 3 個字、不常見的詞，比較不會誤醒。\n" +
-            "注意：會比較耗電，通知列會常駐一個圖示；手機重開機後要打開 App 一次才會再開始聽。")
+            "注意：會比較耗電，通知列會常駐一個圖示；手機重開機後要打開 App 一次才會再開始聽。\n" +
+            "叫不醒時看通知列的「聽到：…」，就知道它把你的話聽成什麼。名字裡有英文字母（例如「小G」）很容易被聽成別的字，建議改成三個中文字。")
+        val pmgr = getSystemService(android.os.PowerManager::class.java)
+        val exempt = pmgr?.isIgnoringBatteryOptimizations(packageName) == true
+        note(col, if (exempt) "✅ 已設定不被省電關閉" else "⚠️ 手機省電功能可能會在背景把它關掉")
+        if (!exempt) action(col, "不要省電關掉我") {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+            }.onFailure { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+        }
         col.addView(Switch(this).apply {
             text = "背景喚醒"; isChecked = Prefs.wake(this@MainActivity) && WakeService.instance != null
             setOnCheckedChangeListener { _, v ->
