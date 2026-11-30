@@ -28,7 +28,7 @@ object Actions {
 - 唸出新訊息（LINE 等通知）：<動作>{"做":"唸訊息","App":"LINE"}</動作>（全部 App 就把 App 留空）
 - 回覆訊息（直接用通知回覆，會先問使用者）：<動作>{"做":"回訊息","對象":"媽媽","內容":"我晚點到"}</動作>
 - 接聽來電：<動作>{"做":"接電話"}</動作>；拒接或掛斷：<動作>{"做":"掛電話"}</動作>
-- 畫圖（使用者要你畫、生成圖片時）：<動作>{"做":"畫圖","提示詞":"a cute cat wearing knight armor, digital art, highly detailed"}</動作>（提示詞一定要用英文，寫清楚主角、動作、風格）
+- 畫圖（使用者明確說要畫什麼時才用；只是問「可以畫圖嗎」就用說的回答，問他要畫什麼）：<動作>{"做":"畫圖","提示詞":"a cute cat wearing knight armor, digital art, highly detailed"}</動作>（提示詞一定要用英文，寫清楚主角、動作、風格）
 - 打電話（一般電話，從聯絡人找）：<動作>{"做":"打電話","對象":"崇哲"}</動作>
 - 導航：<動作>{"做":"導航","地點":"高雄車站"}</動作>
 - 手電筒：<動作>{"做":"手電筒","開關":"開"}</動作>（或 "關"）
@@ -107,7 +107,7 @@ object Actions {
             }
             "開啟" -> openApp(ctx, a.getString("名稱"))
             "操控" -> Agent.start(ctx, a.getString("目標"))
-            "畫圖" -> Painter.start(ctx, a.getString("提示詞"))
+            "畫圖" -> Painter.start(ctx, a.optString("提示詞"))
             "唸訊息" -> {
                 if (MessageListener.instance == null) "📩 要先到「設定 → 讀訊息」開啟通知存取，我才看得到訊息"
                 else {
@@ -291,9 +291,39 @@ object Painter {
     @Volatile var running = false
         private set
 
+    private fun sp(ctx: Context) = ctx.getSharedPreferences("assistant", Context.MODE_PRIVATE)
+    /** 內建畫圖引擎在這支手機的顯示晶片上建立不起來 */
+    fun builtinBroken(ctx: Context) = sp(ctx).getBoolean("sd_broken", false)
+    fun resetBroken(ctx: Context) = sp(ctx).edit().putBoolean("sd_broken", false).apply()
+
+    /** 有裝 Local Dream（用驍龍 NPU 畫圖的離線 App）就交給它：提示詞先複製好 */
+    private fun localDream(ctx: Context): android.content.pm.ResolveInfo? {
+        val pm = ctx.packageManager
+        return pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+            .firstOrNull { it.loadLabel(pm).toString().replace(" ", "").contains("localdream", true) }
+    }
+
+    private fun handOff(ctx: Context, prompt: String, why: String): String {
+        val ld = localDream(ctx) ?: return "$why\n建議裝「Local Dream」（免費、開源、完全離線，用驍龍 8 Elite 的 NPU 畫圖，幾秒一張）：" +
+            "https://github.com/xororz/local-dream/releases 。裝好後跟我說畫什麼，我會幫你打開它並把提示詞複製好。"
+        runCatching {
+            val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("prompt", prompt))
+        }
+        ctx.packageManager.getLaunchIntentForPackage(ld.activityInfo.packageName)?.let {
+            runCatching { ctx.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        }
+        return "🎨 已打開 Local Dream，提示詞已複製，在輸入框長按貼上就能畫：\n$prompt"
+    }
+
     fun start(ctx: Context, prompt: String): String {
         val app = ctx.applicationContext
-        if (!ImageGen.isReady(app)) return "🎨 要先到「設定 → 模型管理」下載生圖模型（約 2 GB）"
+        if (prompt.isBlank()) return "🎨 要畫什麼？跟我說內容，例如「畫一隻穿盔甲的貓」"
+        if (builtinBroken(app) || !ImageGen.isReady(app)) {
+            if (localDream(app) != null || builtinBroken(app))
+                return handOff(app, prompt, "🎨 內建畫圖在這支手機上跑不起來。")
+            return "🎨 要先到「設定 → 模型管理」下載生圖模型（約 2 GB）"
+        }
         if (running) return "🎨 還在畫上一張，等一下"
         running = true
         Thread {
@@ -312,7 +342,13 @@ object Painter {
                 f.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
                 ImageGen.saveToGallery(app, bmp)
                 ChatMsg(false, "🎨 畫好了（也存到相簿「離線助理」）\n提示詞：$prompt", f.absolutePath)
-            }.getOrElse { ChatMsg(false, "⚠️ 畫圖失敗：${it.message}") }
+            }.getOrElse {
+                // 顯示晶片建立不了畫圖引擎（這支手機的 GPU 不支援這個舊引擎）：記住，之後直接交給 Local Dream
+                if ((it.message ?: "").contains("context_") || (it.message ?: "").contains("CalculatorGraph")) {
+                    sp(app).edit().putBoolean("sd_broken", true).apply()
+                    ChatMsg(false, handOff(app, prompt, "⚠️ 內建畫圖引擎（Google MediaPipe）不支援這支手機的顯示晶片，畫不出來。"))
+                } else ChatMsg(false, "⚠️ 畫圖失敗：${it.message}")
+            }
             running = false
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 val cb = onDone

@@ -934,6 +934,11 @@ class MainActivity : Activity() {
             })
             val p = ImageGen.poll(this)
             when {
+                Painter.builtinBroken(this) -> {
+                    st.text = "⚠️ 內建畫圖引擎不支援這支手機的顯示晶片。畫圖會改交給「Local Dream」App（離線、用 NPU，幾秒一張），沒裝的話它會給你下載連結。建議刪掉這個模型釋放 2 GB。"
+                    small("再試內建", ACCENT_DARK) { Painter.resetBroken(this); showSettings() }
+                    small("刪除", 0xFFD9534F.toInt()) { ImageGen.delete(this); showSettings() }
+                }
                 ImageGen.isReady(this) -> {
                     st.text = "✅ 已下載。跟它說「幫我畫…」就會畫（一張約 15–30 秒）"
                     small("刪除", 0xFFD9534F.toInt()) {
