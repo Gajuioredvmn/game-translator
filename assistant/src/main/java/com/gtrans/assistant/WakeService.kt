@@ -438,8 +438,14 @@ class WakeService : Service() {
             else say("我正在幫你操作，說「停止」可以中斷")
             return
         }
-        // 常用指令直接做
-        QuickIntent.run(this, cmd)?.let { q ->
+        // 開始／結束文字冒險
+        var aiCmd = cmd
+        Adventure.command(this, cmd)?.let { (ai, note) ->
+            if (ai == null) { say(note.replace(Regex("^\\W+"), "")); return }
+            aiCmd = ai
+        }
+        // 常用指令直接做（冒險中不做，免得劇情裡的「打」被當成打電話）
+        if (!Adventure.active(this)) QuickIntent.run(this, cmd)?.let { q ->
             val log = ChatLog.load(this); log.add(ChatMsg(true, "🎙️ $cmd")); log.add(ChatMsg(false, q)); ChatLog.save(this, log)
             say(q.replace(Regex("^\\W+"), ""))
             return
@@ -459,7 +465,7 @@ class WakeService : Service() {
                 spokenLen = cut
             }
         }
-        Assistant.voiceTurn(this, cmd, onPartial) { r ->
+        Assistant.voiceTurn(this, aiCmd, onPartial) { r ->
             updateNote(idleNote())
             convIdleDeadline = System.currentTimeMillis() + CONV_IDLE_MS
             r.onSuccess { t ->

@@ -1,0 +1,58 @@
+package com.gtrans.assistant
+
+import android.content.Context
+
+/**
+ * 文字冒險：AI 當遊戲主持人，玩家打字或用說的決定下一步；換場景時自動畫插圖（有 NPU 畫圖模型時）。
+ * 說「開始冒險」「玩文字冒險 武俠」開始，「結束冒險」結束。
+ */
+object Adventure {
+    private fun sp(ctx: Context) = ctx.getSharedPreferences("assistant", Context.MODE_PRIVATE)
+
+    /** 進行中的題材；null = 沒在玩 */
+    fun theme(ctx: Context): String? = sp(ctx).getString("adv_theme", null)
+    fun active(ctx: Context) = theme(ctx) != null
+
+    private val START = Regex("(開始|玩|來玩|來場|來一場|想玩).{0,4}(文字冒險|冒險遊戲|冒險|文字遊戲|角色扮演|跑團)")
+    private val END = Regex("^(結束|停止|退出|不玩)(了)?.{0,3}(冒險|遊戲)|^(結束遊戲|離開遊戲)")
+
+    /** 開始或結束冒險的指令。回傳 null = 不是；否則 first = 要交給 AI 的話（null 表示不用問 AI），second = 要顯示的話 */
+    fun command(ctx: Context, raw: String): Pair<String?, String>? {
+        val text = raw.trim()
+        if (active(ctx) && END.containsMatchIn(text)) {
+            sp(ctx).edit().remove("adv_theme").apply()
+            Assistant.newConversation()
+            return null to "🎲 冒險結束，回到一般助理模式"
+        }
+        val m = START.find(text) ?: return null
+        val rest = text.substring(m.range.last + 1).replace(Regex("^[，,：:\\s吧啦]+"), "").trim()
+        val theme = rest.ifEmpty { "由你決定一個有趣的題材" }
+        sp(ctx).edit().putString("adv_theme", theme).apply()
+        Assistant.newConversation()
+        return "（遊戲開始。題材：$theme。請先用兩三句介紹世界觀與我的身分，再描述開場場景，最後給選項）" to
+            "🎲 文字冒險開始（題材：$theme）。說「結束冒險」可以停"
+    }
+
+    /** 冒險中的系統指令（取代一般助理的指令） */
+    fun systemPrompt(ctx: Context): String {
+        val canDraw = NpuDream.anyReady(ctx) || ImageGen.isReady(ctx)
+        val sb = StringBuilder()
+        sb.append("你現在是文字冒險遊戲的主持人（遊戲大師），玩家是使用者。題材：${theme(ctx)}\n")
+        sb.append("規則：\n")
+        sb.append("- 一律用台灣繁體中文。每回合先用 3～6 句生動描述玩家看到、聽到、遇到的事（第二人稱「你」），有畫面感、有懸念。\n")
+        sb.append("- 結尾列出 3 個編號選項（1. 2. 3.），並提醒玩家也可以自由說想做什麼。\n")
+        sb.append("- 玩家的選擇要真的有後果：可能成功、受傷、失敗甚至死亡；不要每次都讓玩家順利過關。死亡時描述結局並問要不要重來。\n")
+        sb.append("- 記住玩家的狀態（生命、道具、同伴、任務），偶爾用一行【狀態】簡短列出。\n")
+        sb.append("- 不要替玩家做決定，也不要一次推進太多劇情。\n")
+        sb.append("- 不要寫色情內容。\n")
+        if (canDraw) {
+            sb.append("- 開場和每次換到新地點、遇到重要角色或怪物時，在回答最後加一行插圖動作：" +
+                "<動作>{\"做\":\"畫圖\",\"提示詞\":\"英文、逗號分隔的畫面描述：場景、角色外觀、動作、光線、風格（例如 fantasy art, cinematic lighting）\"}</動作>。" +
+                "同一個場景不要重複畫。除了畫圖，不要寫任何其他動作。\n")
+        } else {
+            sb.append("- 不要寫任何 <動作>。\n")
+        }
+        sb.append("- 玩家說「結束冒險」時遊戲會自動結束，你不用處理。\n")
+        return sb.toString()
+    }
+}

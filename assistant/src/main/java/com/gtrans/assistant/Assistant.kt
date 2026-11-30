@@ -31,7 +31,7 @@ object Assistant {
 
     /** 這個問題要不要交給「難題模型」 */
     fun isHard(ctx: Context, text: String): Boolean =
-        Prefs.dualActive(ctx) && !smartFailed && looksHard(text)
+        Prefs.dualActive(ctx) && !smartFailed && (looksHard(text) || Adventure.active(ctx))
 
     /** 取得 12B（在 AI 執行緒呼叫；載入失敗就回傳 null，改用平常的） */
     fun smartBrain(ctx: Context): Brain? {
@@ -123,8 +123,12 @@ object Assistant {
         busy = true
         val safe = Safety.maskCards(text)
         worker.execute {
-            val prompt = "（語音對話：請用一兩句口語回答，不要條列、不要表情符號；需要動作照樣寫動作）\n" + withRefs(app, safe)
-            val r = runCatching { b.ask(prompt, null, null) { p -> main.post { onPartial(p) } } }
+            val adv = Adventure.active(app)
+            val prompt = if (adv) "（語音玩冒險：描述精簡一點，選項用說的，不要表情符號）\n$safe"
+                else "（語音對話：請用一兩句口語回答，不要條列、不要表情符號；需要動作照樣寫動作）\n" + withRefs(app, safe)
+            // 冒險時固定用同一個大腦，劇情才接得起來
+            val use = if (adv && Prefs.dualActive(app)) smartBrain(app) ?: b else b
+            val r = runCatching { use.ask(prompt, null, null) { p -> main.post { onPartial(p) } } }
             main.post {
                 busy = false
                 onDone(r.map { full ->

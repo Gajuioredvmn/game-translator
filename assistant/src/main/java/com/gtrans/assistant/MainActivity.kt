@@ -246,8 +246,20 @@ class MainActivity : Activity() {
         }
         if (busy) return
         speaker.stop()
+        var aiText = text
+        // 開始／結束文字冒險
+        if (audio == null && image == null) Adventure.command(this, text)?.let { (ai, note) ->
+            if (ai == null) {
+                val u = ChatMsg(true, text); messages.add(u); addBubble(u)
+                val r = ChatMsg(false, note); messages.add(r); addBubble(r)
+                scrollDown(); ChatLog.save(this, messages)
+                return
+            }
+            Toast.makeText(this, note, Toast.LENGTH_LONG).show()
+            aiText = ai
+        }
         // 常用指令（打電話、打 LINE、傳 LINE）直接做，不用等 AI
-        if (audio == null && image == null) {
+        if (audio == null && image == null && !Adventure.active(this)) {
             val quick = QuickIntent.run(this, text)
             if (quick != null) {
                 val u = ChatMsg(true, text); messages.add(u); addBubble(u)
@@ -273,7 +285,7 @@ class MainActivity : Activity() {
                 refs.forEach { append(it).append("\n\n") }
                 append("問題：")
             }
-            append(if (audio != null) "（使用者用語音說了這段話，請聽完後直接回答他。）" else text)
+            append(if (audio != null) "（使用者用語音說了這段話，請聽完後直接回答他。）" else aiText)
         }
         val hard = audio == null && Assistant.isHard(this, text)
         worker.execute {

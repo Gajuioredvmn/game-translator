@@ -266,6 +266,7 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
         }
 
         fun systemPrompt(ctx: Context): String {
+            if (Adventure.active(ctx)) return Adventure.systemPrompt(ctx)
             val now = SimpleDateFormat("yyyy年M月d日 EEEE HH:mm", Locale.TAIWAN).format(Date())
             val sb = StringBuilder()
             sb.append("你是「${Prefs.name(ctx)}」，使用者手機裡的離線個人助理，完全在手機上執行、不連網。\n")
