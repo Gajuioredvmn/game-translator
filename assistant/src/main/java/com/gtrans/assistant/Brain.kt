@@ -30,6 +30,9 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
     private var conv: Conversation? = null
     /** GGUF 模型用 llama.cpp */
     private var llama: Llama? = null
+    /** llama.cpp 用：同一段對話固定同一份系統指令，前面算過的才能沿用（不然每句都要從頭重算） */
+    private var sysCache: String? = null
+    private fun sys(): String = sysCache ?: systemPrompt(ctx).also { sysCache = it }
 
     var backendName = ""
         private set
@@ -49,6 +52,8 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
             val l = Llama.load(path, if (model == AiModel.INKLING) "inkling" else null)
             llama = l
             backendName = "CPU（llama.cpp）"
+            // 先把系統指令算好，第一句話就不用等
+            runCatching { l.once(sys(), "你好", 1) }
             // Inkling 的看圖模組有下載就一起載入
             canSee = model == AiModel.INKLING && ModelStore.isReady(ctx, AiModel.INKLING_VISION) &&
                 runCatching { l.loadVision(AiModel.INKLING_VISION.file(ctx).absolutePath) }.getOrDefault(false)
@@ -102,7 +107,7 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
 
     /** 開新對話（記憶、個性改了也要重開，AI 才會用新的設定）。 */
     fun newConversation() {
-        llama?.let { it.newChat(); return }
+        llama?.let { sysCache = null; it.newChat(); return }
         val e = engine ?: return
         runCatching { conv?.close() }
         conv = e.createConversation(
@@ -131,11 +136,11 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
             if (image != null) {
                 if (!l.canSee) throw IllegalStateException("要先在「模型管理」下載 Inkling 看圖模組")
                 val (rgb, w, h) = toRgb(image)
-                return stripThink(l.chatImage(systemPrompt(ctx), text, rgb, w, h) { onPartial(stripThink(it)) }).trim()
+                return stripThink(l.chatImage(sys(), text, rgb, w, h) { onPartial(stripThink(it)) }).trim()
             }
             if (audio != null) throw IllegalStateException("這個模型不能聽聲音")
             val think = model == AiModel.INKLING && Assistant.looksHard(text)
-            return stripThink(l.chat(systemPrompt(ctx), text, think) { onPartial(stripThink(it)) }).trim()
+            return stripThink(l.chat(sys(), text, think) { onPartial(stripThink(it)) }).trim()
         }
         if (needReset || conv == null) { needReset = false; newConversation() }
         val c = conv ?: throw IllegalStateException("模型還沒載入")

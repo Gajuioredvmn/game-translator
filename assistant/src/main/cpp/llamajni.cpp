@@ -122,7 +122,7 @@ Java_com_gtrans_assistant_LlamaJni_nativeLoad(JNIEnv *env, jobject, jstring path
     cp.n_ctx = n_ctx;
     cp.n_batch = 512;
     cp.n_threads = n_threads;
-    cp.n_threads_batch = n_threads;
+    cp.n_threads_batch = n_threads + 2; // 讀題目（prefill）多用兩顆核心
     s->ctx = llama_init_from_model(s->model, cp);
     if (!s->ctx) { g_error = "記憶體不夠，無法建立對話"; llama_model_free(s->model); delete s; return 0; }
     s->vocab = llama_model_get_vocab(s->model);

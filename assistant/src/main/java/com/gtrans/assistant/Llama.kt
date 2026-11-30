@@ -108,8 +108,8 @@ class Llama private constructor(private var handle: Long, private val style: Str
     }
 
     /** 不影響聊天紀錄的一次問答 */
-    fun once(system: String, user: String): String =
-        run(listOf(Msg("system", system), Msg("user", user)), 256, 0f, false) {} ?: throw IllegalStateException("內容太長")
+    fun once(system: String, user: String, maxTokens: Int = 256): String =
+        run(listOf(Msg("system", system), Msg("user", user)), maxTokens, 0f, false) {} ?: throw IllegalStateException("內容太長")
 
     fun newChat() {
         history.clear()
