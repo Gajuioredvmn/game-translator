@@ -102,6 +102,11 @@ object Prefs {
     fun setTapGapMs(ctx: Context, v: Int) = sp(ctx).edit().putInt("tap_gap", v).apply()
     fun holdMs(ctx: Context): Int = sp(ctx).getInt("hold_ms", 1500)
     fun setHoldMs(ctx: Context, v: Int) = sp(ctx).edit().putInt("hold_ms", v).apply()
+    /** AI 練功的目標（使用者自己寫） */
+    fun gameGoal(ctx: Context): String = sp(ctx).getString("game_goal", DEFAULT_GOAL) ?: DEFAULT_GOAL
+    fun setGameGoal(ctx: Context, s: String) = sp(ctx).edit().putString("game_goal", s.trim().ifEmpty { DEFAULT_GOAL }).apply()
+    const val DEFAULT_GOAL = "練功：在野外來回走動遇敵；戰鬥時用「攻擊」打最近的敵人；有人血量低於三分之一就補血；劇情對話就按確認繼續；不要進商店、不要買東西、不要存檔。"
+
     fun points(ctx: Context): String = sp(ctx).getString("points", "") ?: ""
     fun setPoints(ctx: Context, s: String) = sp(ctx).edit().putString("points", s).apply()
 

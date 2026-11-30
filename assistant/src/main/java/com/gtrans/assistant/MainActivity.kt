@@ -989,27 +989,44 @@ class MainActivity : Activity() {
             "• 傳送、撥號、刪除、送出、購買這類按鈕，一定先問你（說「好」或按「允許」才按）。\n" +
             "• 付款、銀行、購物 App 和密碼欄一律不碰；手機鎖著時會請你先解鎖。\n" +
             "• 隨時可以按畫面上方的「停止」或說「停止」。\n" +
-            "需要開啟下面的無障礙權限（跟自動練功是同一個）。")
+            "需要開啟下面「AI 練功」裡的無障礙權限（兩個功能共用）。")
 
-        // ---- 自動練功 ----
-        section(col, "自動練功（單機遊戲）")
-        note(col, "1. 按下面按鈕，到「無障礙」開啟「離線助理・自動練功」。\n" +
-            "2. 打開遊戲，畫面左邊會出現小面板：按 ＋ 放點，拖到要按的位置；點一下圓圈可換成「按住／左滑／右滑」（左右滑可以當搖桿來回走路遇敵）。\n" +
-            "3. 按 ▶ 開始，按 ■ 停止。也可以跟助理說「開始練功」。\n" +
-            "安全：只在你按 ▶ 時的那個遊戲裡點；跳出付款視窗或切到別的 App 會自動暫停。不練功時建議把權限關掉。")
+        // ---- AI 練功 ----
+        section(col, "AI 練功（AI 自己玩遊戲）")
+        note(col, "AI 每一步截一張遊戲畫面，看懂狀況後決定按哪個按鍵。一步大約 5–15 秒，適合回合制、選單式的遊戲（像 FF8，記得在遊戲裡開「等待模式」），不適合要即時反應的遊戲。\n\n" +
+            "設定方式：\n1. 下面按鈕開啟無障礙權限。\n2. 打開遊戲，左邊會出現小面板。按 ＋ 放按鍵，拖到遊戲的按鈕上（例如確認鍵、取消鍵）；點一下圓圈可換成「按住／左滑／右滑」（左右滑可當搖桿走路）。\n" +
+            "3. 回到這裡幫每個按鍵取名字，寫好目標。\n4. 回遊戲按 AI▶，或跟助理說「開始練功」。\n\n" +
+            "安全：只在你開始時的那個遊戲裡動作；跳出付款畫面或切到別的 App 會暫停；AI 被規定不准購買、進商店、刪存檔。")
         val on = AutoPlayService.instance != null
-        note(col, if (on) "✅ 無障礙權限已開啟（練功與代為操控）" else "無障礙權限目前未開啟")
+        note(col, if (on) "✅ 無障礙權限已開啟（AI 練功與代為操控）" else "無障礙權限目前未開啟")
+        action(col, if (on) "到無障礙設定關閉" else "到無障礙設定開啟") {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
         col.addView(Switch(this).apply {
             text = "在遊戲裡顯示練功面板"; isChecked = Prefs.panel(this@MainActivity)
             setOnCheckedChangeListener { _, v -> Prefs.setPanel(this@MainActivity, v); AutoPlayService.instance?.setPanelVisible(v) }
         })
-        action(col, if (on) "到無障礙設定關閉" else "到無障礙設定開啟") {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        col.addView(TextView(this).apply { text = "目標（告訴 AI 怎麼玩）"; textSize = 13f })
+        val goalEdit = EditText(this).apply { setText(Prefs.gameGoal(this@MainActivity)); textSize = 14f; minLines = 3 }
+        col.addView(goalEdit)
+        val pts = AutoPlayService.parsePoints(Prefs.points(this))
+        val nameEdits = ArrayList<EditText>()
+        if (pts.isEmpty()) note(col, "（還沒有按鍵：先到遊戲裡按 ＋ 放幾個）")
+        pts.forEachIndexed { i, p ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            row.addView(TextView(this).apply { text = "按鍵 ${i + 1}（${AutoPlayService.typeName(p.type)}）"; textSize = 14f },
+                LinearLayout.LayoutParams(dp(130), ViewGroup.LayoutParams.WRAP_CONTENT))
+            val e = EditText(this).apply { setText(p.name); hint = "例如：確認、取消、選單、往左走"; textSize = 14f; setSingleLine() }
+            nameEdits.add(e)
+            row.addView(e, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            col.addView(row)
         }
-        val gap = numberRow(col, "每次點擊間隔（毫秒）", Prefs.tapGapMs(this))
         val hold = numberRow(col, "按住／滑動持續（毫秒）", Prefs.holdMs(this))
-        action(col, "儲存練功設定") {
-            gap.text.toString().toIntOrNull()?.let { Prefs.setTapGapMs(this, it.coerceIn(50, 60_000)) }
+        action(col, "儲存 AI 練功設定") {
+            Prefs.setGameGoal(this, goalEdit.text.toString())
+            pts.forEachIndexed { i, p -> p.name = nameEdits[i].text.toString().trim() }
+            Prefs.setPoints(this, AutoPlayService.formatPoints(pts))
+            AutoPlayService.instance?.reloadNames()
             hold.text.toString().toIntOrNull()?.let { Prefs.setHoldMs(this, it.coerceIn(100, 30_000)) }
             Toast.makeText(this, "已儲存", Toast.LENGTH_SHORT).show()
         }

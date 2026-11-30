@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">離線助理</string>
-    <string name="a11y_label">離線助理・練功與代為操控</string>
-    <string name="a11y_desc">讓離線助理在你要求時幫你操作手機：照你設定的位置自動練功，或依你的指示看畫面、點按、打字。傳送、撥號、刪除、送出、購買前一定先問你；付款、銀行、購物 App 和密碼欄一律不碰。畫面內容只在手機上處理，不會傳出去。</string>
+    <string name="a11y_label">離線助理・AI 練功與代為操控</string>
+    <string name="a11y_desc">讓離線助理在你要求時幫你操作手機：AI 練功時截取遊戲畫面、按你設定的按鍵；代為操控時看畫面、點按、打字。傳送、撥號、刪除、送出、購買前一定先問你；付款、銀行、購物 App 和密碼欄一律不碰。畫面內容只在手機上處理，不會傳出去。</string>
 </resources>

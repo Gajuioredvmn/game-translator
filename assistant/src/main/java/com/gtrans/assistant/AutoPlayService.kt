@@ -24,13 +24,13 @@ import android.widget.TextView
 import android.widget.Toast
 
 /**
- * 自動練功：在畫面上放幾個點，按 ▶ 後照順序一直點（只在開始時的那個遊戲裡點）。
- * 遇到付款視窗、其他 App 就自動暫停，回到遊戲才繼續。
+ * AI 練功：使用者在遊戲畫面放幾個「按鍵」並取名，AI 看畫面決定要按哪個（只在開始時的那個遊戲裡）。
+ * 遇到付款視窗、其他 App 就自動暫停，回到遊戲才繼續。也負責代為操控時讀畫面、點按。
  */
 class AutoPlayService : AccessibilityService() {
 
     /** 一個點：位置與動作種類 */
-    class Point(var x: Float, var y: Float, var type: Int, var view: TextView? = null)
+    class Point(var x: Float, var y: Float, var type: Int, var name: String = "", var view: TextView? = null)
 
     private lateinit var wm: WindowManager
     private val main = Handler(Looper.getMainLooper())
@@ -119,7 +119,7 @@ class AutoPlayService : AccessibilityService() {
             text = "練功"; textSize = 11f; setTextColor(0xFF7FD3C4.toInt()); gravity = Gravity.CENTER
         })
         p.addView(button("＋") { addPoint() })
-        playBtn = button("▶") { if (playing) stopPlay() else startPlay() }
+        playBtn = button("AI▶") { if (playing) stopPlay() else startPlay() }
         p.addView(playBtn)
         p.addView(button("✕") { clearPoints() })
         p.addView(button("—") { togglePoints() })
@@ -162,7 +162,7 @@ class AutoPlayService : AccessibilityService() {
         points.add(pt)
         showMarker(pt)
         savePoints()
-        Toast.makeText(this, "拖到要點的位置；點一下可換成「按住／左滑／右滑」", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "拖到遊戲按鍵上；點一下可換成「按住／左滑／右滑」。到 App 設定幫它取名字（例如：確認）", Toast.LENGTH_LONG).show()
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -209,7 +209,7 @@ class AutoPlayService : AccessibilityService() {
     }
 
     private fun refreshLabel(pt: Point) {
-        pt.view?.text = "${points.indexOf(pt) + 1}\n${typeLabel(pt.type)}"
+        pt.view?.text = "${points.indexOf(pt) + 1}\n${pt.name.ifEmpty { typeLabel(pt.type) }.take(4)}"
     }
 
     private fun clearPoints() {
@@ -239,20 +239,23 @@ class AutoPlayService : AccessibilityService() {
     }
 
     private fun savePoints() {
-        Prefs.setPoints(this, points.joinToString(";") { "${it.x.toInt()},${it.y.toInt()},${it.type}" })
+        // 先讀回設定裡改過的名字
+        val names = parsePoints(Prefs.points(this)).map { it.name }
+        points.forEachIndexed { i, p -> if (p.name.isEmpty() && i < names.size) p.name = names[i] }
+        Prefs.setPoints(this, formatPoints(points))
         points.forEach { refreshLabel(it) }
     }
 
     private fun loadPoints() {
         points.clear()
-        for (s in Prefs.points(this).split(';')) {
-            val f = s.split(',')
-            if (f.size == 3) {
-                val x = f[0].toFloatOrNull() ?: continue
-                val y = f[1].toFloatOrNull() ?: continue
-                points.add(Point(x, y, f[2].toIntOrNull() ?: 0))
-            }
-        }
+        points.addAll(parsePoints(Prefs.points(this)))
+    }
+
+    /** 設定裡改了名字後重新讀 */
+    fun reloadNames() = main.post {
+        val saved = parsePoints(Prefs.points(this))
+        points.forEachIndexed { i, p -> if (i < saved.size) p.name = saved[i].name }
+        points.forEach { refreshLabel(it) }
     }
 
     private fun removeAll() {
@@ -261,51 +264,50 @@ class AutoPlayService : AccessibilityService() {
         panel = null
     }
 
-    // ---------- 自動點 ----------
+    // ---------- AI 練功 ----------
 
     fun startPlay() = main.post {
         if (playing) return@post
-        if (points.isEmpty()) {
-            Toast.makeText(this, "先按 ＋ 放一個要點的位置", Toast.LENGTH_SHORT).show()
-            return@post
-        }
         val pkg = currentPkg
         if (pkg == null || pkg == packageName) {
-            Toast.makeText(this, "請先打開遊戲，再按 ▶", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "請先打開遊戲，再按 AI▶", Toast.LENGTH_SHORT).show()
             return@post
         }
         if (Safety.isMoneyApp(pkg)) {
-            Toast.makeText(this, "這是付款或購物 App，不能自動點", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "這是付款或購物 App，不能自動玩", Toast.LENGTH_SHORT).show()
             return@post
         }
+        val err = GamePlayer.canStart()
+        if (err != null) { Toast.makeText(this, err, Toast.LENGTH_LONG).show(); return@post }
         targetPkg = pkg
         playing = true
-        index = 0
         playBtn?.text = "■"
         setMarkersTouchable(false)
-        step()
+        GamePlayer.start(this, pkg)
     }
 
     fun stopPlay() = main.post {
+        GamePlayer.stop()
         playing = false
-        main.removeCallbacksAndMessages(TOKEN)
-        playBtn?.text = "▶"
+        playBtn?.text = "AI▶"
         statusView?.text = ""
         setMarkersTouchable(true)
     }
 
-    private fun step() {
-        if (!playing) return
-        val gap = Prefs.tapGapMs(this).toLong()
-        // 不在原本的遊戲裡（跳出付款視窗、切到別的 App）就暫停，不亂點
-        if (currentPkg != targetPkg) {
-            statusView?.text = "暫停"
-            main.postAtTime({ step() }, TOKEN, android.os.SystemClock.uptimeMillis() + 500)
-            return
-        }
-        statusView?.text = "練功中"
-        val pt = points[index % points.size]
-        index++
+    /** AI 練功結束時呼叫 */
+    fun onPlayEnded() = main.post {
+        playing = false
+        playBtn?.text = "AI▶"
+        statusView?.text = ""
+        setMarkersTouchable(true)
+        hideBanner()
+    }
+
+    fun inTargetGame(): Boolean = currentPkg == targetPkg
+    fun gamePoints(): List<Point> = synchronized(points) { points.toList() }
+
+    /** 照按鍵的種類按下去 */
+    fun pressPoint(pt: Point) {
         val hold = Prefs.holdMs(this).toLong()
         val path = Path().apply { moveTo(pt.x, pt.y) }
         val swipe = dp(160).toFloat()
@@ -315,9 +317,46 @@ class AutoPlayService : AccessibilityService() {
             2 -> { path.lineTo(pt.x - swipe, pt.y); hold }
             else -> { path.lineTo(pt.x + swipe, pt.y); hold }
         }
-        val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, dur)).build()
-        dispatchGesture(g, null, null)
-        main.postAtTime({ step() }, TOKEN, android.os.SystemClock.uptimeMillis() + dur + gap)
+        dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, dur)).build(), null, null)
+        android.os.SystemClock.sleep(dur)
+    }
+
+    fun tap(x: Float, y: Float) = tapAt(x, y)
+
+    /**
+     * 截取遊戲畫面（先把自己的面板、按鍵圓圈藏起來）。在背景執行緒呼叫。
+     */
+    fun captureGame(): android.graphics.Bitmap? {
+        val hide = CountDownLatch(1)
+        main.post {
+            panel?.visibility = View.INVISIBLE
+            banner?.visibility = View.INVISIBLE
+            points.forEach { it.view?.visibility = View.INVISIBLE }
+            hide.countDown()
+        }
+        hide.await(1, TimeUnit.SECONDS)
+        android.os.SystemClock.sleep(120)
+        val done = CountDownLatch(1)
+        var bmp: android.graphics.Bitmap? = null
+        takeScreenshot(android.view.Display.DEFAULT_DISPLAY, { it.run() }, object : TakeScreenshotCallback {
+            override fun onSuccess(r: ScreenshotResult) {
+                bmp = runCatching {
+                    val hw = android.graphics.Bitmap.wrapHardwareBuffer(r.hardwareBuffer, r.colorSpace)
+                    val copy = hw?.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                    r.hardwareBuffer.close()
+                    copy
+                }.getOrNull()
+                done.countDown()
+            }
+            override fun onFailure(errorCode: Int) { done.countDown() }
+        })
+        done.await(3, TimeUnit.SECONDS)
+        main.post {
+            panel?.visibility = View.VISIBLE
+            banner?.visibility = View.VISIBLE
+            if (!pointsHidden) points.forEach { it.view?.visibility = View.VISIBLE }
+        }
+        return bmp
     }
 
     // ---------- 代為操控用 ----------
@@ -530,6 +569,20 @@ class AutoPlayService : AccessibilityService() {
 
     companion object {
         @Volatile var instance: AutoPlayService? = null
+
+        fun parsePoints(str: String): List<Point> = str.split(';').mapNotNull { seg ->
+            val f = seg.split(',')
+            if (f.size < 3) return@mapNotNull null
+            val x = f[0].toFloatOrNull() ?: return@mapNotNull null
+            val y = f[1].toFloatOrNull() ?: return@mapNotNull null
+            Point(x, y, f[2].toIntOrNull() ?: 0, f.getOrNull(3).orEmpty())
+        }
+
+        fun formatPoints(list: List<Point>) = list.joinToString(";") {
+            "${it.x.toInt()},${it.y.toInt()},${it.type},${it.name.replace(Regex("[,;]"), " ").trim()}"
+        }
+
+        fun typeName(t: Int) = TYPES[t % TYPES.size]
         private val TOKEN = Any()
         private val TYPES = listOf("點", "按住", "左滑", "右滑")
     }

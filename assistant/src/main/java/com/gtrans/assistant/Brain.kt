@@ -118,7 +118,8 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
     /**
      * 獨立的一次問答（代為操控用），不影響聊天的上下文。
      */
-    fun oneShot(system: String, user: String): String {
+    fun oneShot(system: String, user: String, image: ByteArray? = null): String {
+        if (image != null && !canSee) throw IllegalStateException("這個模型在你的手機上目前不能看圖")
         val e = engine ?: throw IllegalStateException("模型還沒載入")
         val cfg = ConversationConfig(
             systemInstruction = Contents.of(system),
@@ -134,7 +135,8 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
             e.createConversation(cfg)
         }
         try {
-            return c.use { run(it, listOf(Content.Text(user))) {} }
+            val parts = if (image != null) listOf(Content.ImageBytes(image), Content.Text(user)) else listOf(Content.Text(user))
+            return c.use { run(it, parts) {} }
         } finally {
             if (reopenMain) runCatching { newConversation() }
         }
