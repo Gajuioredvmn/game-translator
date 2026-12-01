@@ -182,7 +182,10 @@ Java_com_gtrans_assistant_LlamaJni_nativeGenerate(JNIEnv *env, jobject, jlong h,
     int n = -llama_tokenize(s->vocab, prompt.c_str(), (int) prompt.size(), nullptr, 0, true, true);
     std::vector<llama_token> toks(n);
     llama_tokenize(s->vocab, prompt.c_str(), (int) prompt.size(), toks.data(), n, true, true);
-    if ((int) toks.size() + max_tokens >= s->n_ctx) return nullptr;
+    // 題目本身太長才放棄；要寫的字數超過剩下的空間就縮短（不要整個失敗）
+    int room = s->n_ctx - (int) toks.size() - 8;
+    if (room < 64) return nullptr;
+    if (max_tokens > room) max_tokens = room;
     // 找跟上次相同的開頭
     size_t keep = 0;
     while (keep < s->past.size() && keep < toks.size() && s->past[keep] == toks[keep]) keep++;
