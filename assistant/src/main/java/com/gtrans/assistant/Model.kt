@@ -42,6 +42,24 @@ enum class AiModel(
         minBytes = 1_500_000_000L,
         sizeText = "約 2.6 GB",
     ),
+    GEMMA26(
+        id = "gemma4_26b_a4b",
+        label = "Gemma 4 26B-A4B（Google，26B 的知識、每次只動 4B 所以快；中文好，最聰明）",
+        fileName = "gemma-4-26B-A4B-it-UD-Q3_K_M.gguf",
+        url = "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/gemma-4-26B-A4B-it-UD-Q3_K_M.gguf",
+        minBytes = 12_000_000_000L,
+        sizeText = "約 12.7 GB",
+        gguf = true,
+    ),
+    GPTOSS(
+        id = "gpt_oss_20b",
+        label = "GPT-OSS 20B（美國 OpenAI，21B 知識、每次只動 3.6B；會先想再答，中文可以）",
+        fileName = "gpt-oss-20b-MXFP4.gguf",
+        url = "https://huggingface.co/ggml-org/gpt-oss-20b-GGUF/resolve/main/gpt-oss-20b-MXFP4.gguf",
+        minBytes = 11_500_000_000L,
+        sizeText = "約 12.1 GB",
+        gguf = true,
+    ),
     LFM8B(
         id = "lfm25_8b_a1b",
         label = "LFM2.5 8B-A1B（美國 Liquid AI，8B 知識、跑起來像 1B 一樣快；自動中英翻譯）",
@@ -172,7 +190,9 @@ object Prefs {
     /** 雙模型時，難題交給誰（12B 或 Inkling） */
     fun smartModel(ctx: Context): AiModel = AiModel.G12B
     fun setSmartModel(ctx: Context, m: AiModel) = sp(ctx).edit().putString("smart", m.id).apply()
-    fun dualActive(ctx: Context): Boolean = dual(ctx) && ModelStore.isReady(ctx, AiModel.E4B) && ModelStore.isReady(ctx, smartModel(ctx))
+    /** 雙模型只在選 E4B 或 12B 時啟用；選了別的模型就照你選的用 */
+    fun dualActive(ctx: Context): Boolean = dual(ctx) && model(ctx) in listOf(AiModel.E4B, AiModel.G12B) &&
+        ModelStore.isReady(ctx, AiModel.E4B) && ModelStore.isReady(ctx, smartModel(ctx))
     /** 現在平常用的模型 */
     fun primary(ctx: Context): AiModel = if (dualActive(ctx)) AiModel.E4B else model(ctx)
 

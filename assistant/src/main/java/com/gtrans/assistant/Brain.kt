@@ -32,7 +32,7 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
     private var llama: Llama? = null
     /** llama.cpp 用：同一段對話固定同一份系統指令，前面算過的才能沿用（不然每句都要從頭重算） */
     private var sysCache: String? = null
-    private fun sys(): String = sysCache ?: systemPrompt(ctx).also { sysCache = it }
+    private fun sys(): String = sysCache ?: ((if (model == AiModel.GPTOSS) "Reasoning: low\n" else "") + systemPrompt(ctx)).also { sysCache = it }
 
     var backendName = ""
         private set
@@ -290,6 +290,11 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
 
         /** Qwen 這類模型會先寫 <think>…</think> 的思考過程，不要顯示 */
         fun stripThink(s: String): String {
+            // GPT-OSS：特殊符號拿掉後會變成「analysis…assistantfinal…」，只留 final 後面的正式回答
+            if (s.startsWith("analysis")) {
+                val k = s.lastIndexOf("assistantfinal")
+                return if (k >= 0) s.substring(k + "assistantfinal".length).trimStart() else ""
+            }
             var t = s.replace(Regex("<think>[\\s\\S]*?</think>"), "")
             val open = t.indexOf("<think>")
             if (open >= 0) t = t.substring(0, open)

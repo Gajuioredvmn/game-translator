@@ -83,7 +83,7 @@ class Llama private constructor(private var handle: Long, private val style: Str
         history.add(Msg("user", user))
         while (true) {
             val msgs = listOf(Msg("system", system)) + history
-            val r = run(msgs, if (think) 2560 else 768, 0.7f, think, onPartial)
+            val r = run(msgs, if (think) 2560 else 1536, 0.7f, think, onPartial)
             if (r != null) {
                 history.add(Msg("assistant", r))
                 return r
