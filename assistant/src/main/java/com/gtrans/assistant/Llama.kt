@@ -126,9 +126,17 @@ class Llama private constructor(private var handle: Long, private val style: Str
         fun load(path: String, style: String? = null): Llama {
             // Snapdragon 8 Elite：6 顆效能核心給 AI 用
             val threads = (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 6)
-            val h = LlamaJni.nativeLoad(path, 8192, threads)
-            if (h == 0L) throw IllegalStateException(LlamaJni.nativeLastError())
-            return Llama(h, style)
+            // 記憶體（RAM）不夠建立對話時，改用比較短的對話記憶再試
+            var err = ""
+            for (ctxLen in intArrayOf(8192, 4096, 2048)) {
+                val h = LlamaJni.nativeLoad(path, ctxLen, threads)
+                if (h != 0L) return Llama(h, style)
+                err = LlamaJni.nativeLastError()
+                if (!err.contains("記憶體")) break
+                System.gc()
+            }
+            throw IllegalStateException(if (err.contains("記憶體"))
+                "手機的運作記憶體（RAM，不是儲存空間）不夠：同時開了太多模型。請關掉其他 App，或到設定關閉雙模型、刪掉用不到的冒險／畫圖模型後再試" else err)
         }
     }
 }

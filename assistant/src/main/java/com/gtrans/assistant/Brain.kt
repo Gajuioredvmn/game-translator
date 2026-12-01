@@ -49,6 +49,9 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
     fun load() {
         val path = model.file(ctx).absolutePath
         if (model.gguf) {
+            // 大模型載入前，先把冒險主持模型和 NPU 畫圖引擎關掉，騰出記憶體
+            runCatching { Adventure.unloadWayfarer() }
+            runCatching { NpuDream.stop() }
             val l = Llama.load(path, if (model == AiModel.INKLING) "inkling" else null)
             llama = l
             backendName = "CPU（llama.cpp）"
