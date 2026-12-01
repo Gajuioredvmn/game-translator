@@ -576,6 +576,7 @@ class AutoPlayService : AccessibilityService() {
             if (latch.count == 0L) return
             answer = v
             latch.countDown()
+            WakeService.yesNoStatus = null
             main.post { view?.let { runCatching { wm.removeView(it) } }; view = null }
         }
         main.post {
@@ -587,6 +588,13 @@ class AutoPlayService : AccessibilityService() {
             box.addView(TextView(this).apply {
                 text = "🤖 $question\n（也可以直接說「好」或「不要」）"; textSize = 16f; setTextColor(0xFF1C2433.toInt())
             })
+            // 語音狀態：讓你看得到它有沒有在聽、聽到什麼
+            val heard = TextView(this).apply {
+                textSize = 14f; setTextColor(0xFF2F7D73.toInt()); setPadding(0, dp(6), 0, 0)
+                text = if (WakeService.instance != null) "🔊 準備聽你回答…" else "🔇 背景語音沒開，請直接點按鈕"
+            }
+            box.addView(heard)
+            WakeService.yesNoStatus = { st -> heard.text = st }
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
             row.addView(TextView(this).apply {
                 text = "不要"; textSize = 16f; setTextColor(0xFFD9534F.toInt()); setPadding(dp(16), dp(12), dp(16), dp(8))

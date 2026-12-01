@@ -52,7 +52,7 @@ class WakeService : Service() {
     private var deafStreak = 0
 
     /** 狀態給 App 畫面顯示 */
-    private fun status(s: String) { main.post { onStatus?.invoke(s) } }
+    private fun status(s: String) { main.post { onStatus?.invoke(s); yesNoStatus?.invoke(s) } }
 
     /** 離線辨識一直沒結果：改用手機預設的語音辨識 */
     private fun switchToStandard(): Boolean {
@@ -381,10 +381,11 @@ class WakeService : Service() {
         if (mode == Mode.WAKE) updateNote("聽到：${raw.take(30)}")
         when (mode) {
             Mode.YESNO -> {
+                status("聽到：${raw.take(20)}")
                 when {
                     Regex(DENY).containsMatchIn(text) -> finishYesNo(false)
                     Regex("好|可以|確定|對|是|允許|沒問題|嗯|接|OK|ok").containsMatchIn(text) -> finishYesNo(true)
-                    else -> say("請說「好」或「不要」")
+                    else -> say("沒聽懂，請說「好」或「不要」")
                 }
                 if (mode == Mode.YESNO) listenLater(100)
             }
@@ -503,7 +504,10 @@ class WakeService : Service() {
     /** 問使用者「好／不要」（代為操控的重要動作、上網查詢前） */
     fun askYesNo(question: String, cb: (Boolean) -> Unit) = main.post {
         yesNoCallback = cb
-        say(question.replace("\n", "，")) {
+        // 只唸第一行（問題本身），太長你會等很久才輪到你回答
+        val q = question.lines().first().trim().take(40)
+        status("🔊 唸問題中…唸完再回答")
+        say(q) {
             mode = Mode.YESNO
             commandDeadline = System.currentTimeMillis() + 28_000
             status("❓ 等你回答：好／不要")
@@ -523,6 +527,8 @@ class WakeService : Service() {
         @Volatile var instance: WakeService? = null
         /** App 畫面開著時顯示語音狀態 */
         @Volatile var onStatus: ((String) -> Unit)? = null
+        /** 確認視窗顯示聽到了什麼 */
+        @Volatile var yesNoStatus: ((String) -> Unit)? = null
         private const val TAG = "WakeService"
         private const val DENY = "不要|不用|取消|不行|不可以|停|掛|拒"
         private const val CHANNEL = "wake"
