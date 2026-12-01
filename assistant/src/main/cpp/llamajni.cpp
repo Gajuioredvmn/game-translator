@@ -125,6 +125,9 @@ Java_com_gtrans_assistant_LlamaJni_nativeLoad(JNIEnv *env, jobject, jstring path
     cp.n_batch = 512;
     cp.n_threads = n_threads;
     cp.n_threads_batch = n_threads + 2; // 讀題目（prefill）多用兩顆核心
+    cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO; // 手機上省記憶體、長對話較快
+    cp.type_k = GGML_TYPE_Q8_0; // KV 快取減半，長對話較不會被系統殺掉
+    cp.type_v = GGML_TYPE_Q8_0;
     s->ctx = llama_init_from_model(s->model, cp);
     if (!s->ctx) { g_error = "記憶體不夠，無法建立對話"; llama_model_free(s->model); delete s; return 0; }
     s->vocab = llama_model_get_vocab(s->model);
