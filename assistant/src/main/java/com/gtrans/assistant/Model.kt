@@ -69,6 +69,16 @@ enum class AiModel(
         isLlm = false,
         gguf = true,
     ),
+    MUSE(
+        id = "muse12b",
+        label = "Muse 12B（文字冒險用，AI Dungeon 開源，文筆好、情感細膩；英文模型，自動翻成中文）",
+        fileName = "Muse-12B-Q4_K_M.gguf",
+        url = "https://huggingface.co/LatitudeGames/Muse-12B-GGUF/resolve/main/Muse-12B-Q4_K_M.gguf",
+        minBytes = 7_000_000_000L,
+        sizeText = "約 7.5 GB",
+        isLlm = false,
+        gguf = true,
+    ),
     HERMES4(
         id = "hermes4_14b",
         label = "Hermes 4 14B（文字冒險用，美國 Nous Research，中英都行、劇情聰明）",

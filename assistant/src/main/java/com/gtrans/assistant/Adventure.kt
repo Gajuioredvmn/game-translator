@@ -40,7 +40,7 @@ object Adventure {
     // ---------- Wayfarer（英文冒險模型）＋自動翻譯 ----------
 
     /** 可以當冒險主持人的專用模型 */
-    val GMS = listOf(AiModel.WAYFARER, AiModel.HERMES4)
+    val GMS = listOf(AiModel.WAYFARER, AiModel.MUSE, AiModel.HERMES4)
 
     /** 選的主持人：null = 用平常的大腦（Gemma） */
     fun gm(ctx: Context): AiModel? {
@@ -96,7 +96,7 @@ object Adventure {
     /** 在 AI 執行緒呼叫：一回合冒險（中文進、中文出） */
     private fun wayfarerTurn(ctx: Context, zh: String, starting: Boolean, onStage: (String) -> Unit): String {
         val m = gm(ctx) ?: throw IllegalStateException("沒有冒險模型")
-        if (m != AiModel.WAYFARER) return chineseTurn(ctx, m, zh, starting, onStage)
+        if (m != AiModel.WAYFARER && m != AiModel.MUSE) return chineseTurn(ctx, m, zh, starting, onStage)
         val brain = Assistant.brain ?: throw IllegalStateException("模型還沒準備好")
         val w = gmLlama(ctx, m, onStage)
         if (starting) { w.newChat(); turns = 0 }

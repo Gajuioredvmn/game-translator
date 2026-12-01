@@ -933,7 +933,7 @@ class MainActivity : Activity() {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             row.addView(TextView(this).apply { text = "文字冒險主持："; textSize = 14f })
             val cur = Adventure.gm(this)
-            val opts = listOf<Pair<String, AiModel?>>("平常的大腦" to null, "Wayfarer" to AiModel.WAYFARER, "Hermes 4" to AiModel.HERMES4)
+            val opts = listOf<Pair<String, AiModel?>>("平常的大腦" to null, "Wayfarer" to AiModel.WAYFARER, "Muse" to AiModel.MUSE, "Hermes 4" to AiModel.HERMES4)
                 .filter { it.second == null || ModelStore.isReady(this, it.second!!) }
             val scroller = HorizontalScrollView(this)
             val inner = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
