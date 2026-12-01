@@ -126,7 +126,16 @@ object QuickIntent {
             btn = svc.findNode(voice, self = true) ?: return fail(svc)
         }
         svc.tapNode(btn)
-        SystemClock.sleep(2000)
+        SystemClock.sleep(1500)
+        // LINE 會再跳「與某某進行語音通話？ 取消／通話」：你剛剛已經說好了，直接按「通話」
+        repeat(3) {
+            val dlg = svc.readScreen().text
+            if (Regex("進行語音通話|語音通話？|voice call\\?", RegexOption.IGNORE_CASE).containsMatchIn(dlg)) {
+                step(svc, "按 LINE 的「通話」")
+                svc.findNode(Regex("^(通話|撥打|Call|Start)$", RegexOption.IGNORE_CASE), self = true)?.let { svc.clickNode(it) }
+                SystemClock.sleep(1500)
+            }
+        }
         val screen = svc.readScreen().text
         return if (Regex("通話中|撥號中|正在撥打|呼叫中|結束|Calling|End", RegexOption.IGNORE_CASE).containsMatchIn(screen))
             "✅ 已用 LINE 打給$name" else "📞 已按下 LINE 通話，請看一下有沒有接通"
