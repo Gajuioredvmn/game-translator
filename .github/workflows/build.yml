@@ -6,11 +6,19 @@ jobs:
     steps:
       - run: |
           t(){ echo "== $1"; curl -s "https://huggingface.co/api/models/$1/tree/main${2:+/$2}" | python3 -c "import json,sys;[print(f['path'],f.get('size')) for f in json.load(sys.stdin) if isinstance(f,dict)]" 2>/dev/null; }
-          s(){ echo "## $1"; curl -s "https://huggingface.co/api/models?search=$1&limit=12" | python3 -c "import json,sys;[print(m['id']) for m in json.load(sys.stdin)]"; }
-          t onnx-community/depth-anything-v2-small onnx
-          t briaai/RMBG-1.4 onnx
-          t onnx-community/BiRefNet_lite-ONNX onnx
-          s realesrgan-onnx; s Real-ESRGAN-x4plus-onnx; s realesr-general-x4v3
-          t qualcomm/Real-ESRGAN-General-x4v3
-          t qualcomm/Real-ESRGAN-x4plus
-          t imgdesignart/realesrgan-x4-onnx
+          t CoderViking/realesr-general-x4v3-onnx; t clavidk/realesr-general-x4v3; t OzzyGT/RealESRGAN_general_x4v3; t jhj0517/realesr-general-x4v3
+          t Jamesb040/realesrganfp16-onnx-5mb; t bukuroo/RealESRGAN-ONNX
+          pip -q install onnx
+          for u in $(for r in CoderViking/realesr-general-x4v3-onnx clavidk/realesr-general-x4v3 Jamesb040/realesrganfp16-onnx-5mb; do curl -s "https://huggingface.co/api/models/$r/tree/main" | python3 -c "import json,sys;[print('$r/resolve/main/'+f['path']) for f in json.load(sys.stdin) if isinstance(f,dict) and f['path'].endswith('.onnx')]" 2>/dev/null; done | head -3); do
+            curl -sL "https://huggingface.co/$u" -o m.onnx; echo "## $u"; python3 -c "
+          import onnx;m=onnx.load('m.onnx')
+          for i in m.graph.input: print('in',i.name,[d.dim_value or d.dim_param for d in i.type.tensor_type.shape.dim], i.type.tensor_type.elem_type)
+          for o in m.graph.output: print('out',o.name,[d.dim_value or d.dim_param for d in o.type.tensor_type.shape.dim])
+          print('opset',[x.version for x in m.opset_import])"
+          done
+          for u in briaai/RMBG-1.4/resolve/main/onnx/model_quantized.onnx onnx-community/depth-anything-v2-small/resolve/main/onnx/model_int8.onnx; do curl -sL "https://huggingface.co/$u" -o m.onnx; echo "## $u"; python3 -c "
+          import onnx;m=onnx.load('m.onnx')
+          for i in m.graph.input: print('in',i.name,[d.dim_value or d.dim_param for d in i.type.tensor_type.shape.dim], i.type.tensor_type.elem_type)
+          for o in m.graph.output: print('out',o.name,[d.dim_value or d.dim_param for d in o.type.tensor_type.shape.dim])
+          print('opset',[x.version for x in m.opset_import])"; done
+          curl -sL https://huggingface.co/briaai/RMBG-1.4/raw/main/preprocessor_config.json; curl -sL https://huggingface.co/onnx-community/depth-anything-v2-small/raw/main/preprocessor_config.json
