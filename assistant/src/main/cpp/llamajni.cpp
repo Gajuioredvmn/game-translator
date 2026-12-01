@@ -129,6 +129,10 @@ Java_com_gtrans_assistant_LlamaJni_nativeLoad(JNIEnv *env, jobject, jstring path
     cp.type_k = GGML_TYPE_Q8_0; // KV 快取減半，長對話較不會被系統殺掉
     cp.type_v = GGML_TYPE_Q8_0;
     s->ctx = llama_init_from_model(s->model, cp);
+    if (!s->ctx) { // 有些模型不支援壓縮快取：退回一般設定再試
+        cp.type_k = GGML_TYPE_F16; cp.type_v = GGML_TYPE_F16;
+        s->ctx = llama_init_from_model(s->model, cp);
+    }
     if (!s->ctx) { g_error = "記憶體不夠，無法建立對話"; llama_model_free(s->model); delete s; return 0; }
     s->vocab = llama_model_get_vocab(s->model);
     LOGI("loaded %s", p.c_str());
