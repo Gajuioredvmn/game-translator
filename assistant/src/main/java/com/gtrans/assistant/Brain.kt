@@ -52,14 +52,13 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
             // 大模型載入前，先把冒險主持模型和 NPU 畫圖引擎關掉，騰出記憶體
             runCatching { Adventure.unloadWayfarer() }
             runCatching { NpuDream.stop() }
-            val l = Llama.load(path, if (model == AiModel.INKLING) "inkling" else null)
+            val l = Llama.load(path, null)
             llama = l
             backendName = "CPU（llama.cpp）"
             // 先把系統指令算好，第一句話就不用等
             runCatching { l.once(sys(), "你好", 1) }
             // Inkling 的看圖模組有下載就一起載入
-            canSee = model == AiModel.INKLING && ModelStore.isReady(ctx, AiModel.INKLING_VISION) &&
-                runCatching { l.loadVision(AiModel.INKLING_VISION.file(ctx).absolutePath) }.getOrDefault(false)
+            canSee = false
             canHear = false
             return
         }
@@ -142,7 +141,7 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
                 return stripThink(l.chatImage(sys(), text, rgb, w, h) { onPartial(stripThink(it)) }).trim()
             }
             if (audio != null) throw IllegalStateException("這個模型不能聽聲音")
-            val think = model == AiModel.INKLING && Assistant.looksHard(text)
+            val think = false
             return stripThink(l.chat(sys(), text, think) { onPartial(stripThink(it)) }).trim()
         }
         if (needReset || conv == null) { needReset = false; newConversation() }
@@ -302,7 +301,7 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
                 mem.forEach { sb.append("- ").append(it).append('\n') }
             }
             // 太小的模型看不懂操作手機的規則，只會亂下指令，就只聊天
-            if (Prefs.primary(ctx) !in listOf(AiModel.LFM25, AiModel.QWEN35_08B)) sb.append('\n').append(Actions.GUIDE.trim()).append('\n')
+            if (Prefs.primary(ctx) !in listOf(AiModel.LFM25)) sb.append('\n').append(Actions.GUIDE.trim()).append('\n')
             else sb.append("\n你只負責聊天回答問題，不要寫任何 <動作>。\n")
             val recent = ChatLog.load(ctx).takeLast(6)
             if (recent.isNotEmpty()) {

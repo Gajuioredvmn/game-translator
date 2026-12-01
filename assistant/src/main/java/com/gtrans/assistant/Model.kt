@@ -34,15 +34,6 @@ enum class AiModel(
         minBytes = 2_000_000_000L,
         sizeText = "約 3.7 GB",
     ),
-    INKLING(
-        id = "inkling2mini",
-        label = "Inkling 2 Mini（美國 Thinking Machines，聰明、速度中等，llama.cpp 引擎）",
-        fileName = "Inkling-2-Mini-GSQ-RCO-Q2_K_XL.gguf",
-        url = "https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF/resolve/main/Inkling-2-Mini-GSQ-RCO-Q2_K_XL.gguf",
-        minBytes = 9_000_000_000L,
-        sizeText = "約 10.4 GB",
-        gguf = true,
-    ),
     E2B(
         id = "e2b",
         label = "Gemma 4 E2B（Google，更快，會看圖、聽聲音）",
@@ -50,30 +41,6 @@ enum class AiModel(
         url = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm",
         minBytes = 1_500_000_000L,
         sizeText = "約 2.6 GB",
-    ),
-    QWEN35_4B(
-        id = "qwen35_4b",
-        label = "Qwen3.5 4B（阿里巴巴，中文最強）",
-        fileName = "Qwen3.5-4B_int8.litertlm",
-        url = "https://huggingface.co/litert-community/Qwen3.5-4B/resolve/main/Qwen3.5-4B_int8.litertlm",
-        minBytes = 2_500_000_000L,
-        sizeText = "約 4.1 GB",
-    ),
-    QWEN35_2B(
-        id = "qwen35_2b",
-        label = "Qwen3.5 2B（阿里巴巴，快、中文好）",
-        fileName = "Qwen3.5-2B_int8.litertlm",
-        url = "https://huggingface.co/litert-community/Qwen3.5-2B/resolve/main/Qwen3.5-2B_int8.litertlm",
-        minBytes = 1_000_000_000L,
-        sizeText = "約 2 GB",
-    ),
-    QWEN35_08B(
-        id = "qwen35_08b",
-        label = "Qwen3.5 0.8B（阿里巴巴，最小最快，比較笨）",
-        fileName = "Qwen3.5-0.8B_int8.litertlm",
-        url = "https://huggingface.co/litert-community/Qwen3.5-0.8B/resolve/main/Qwen3.5-0.8B_int8.litertlm",
-        minBytes = 500_000_000L,
-        sizeText = "約 1 GB",
     ),
     LFM25(
         id = "lfm25",
@@ -83,15 +50,6 @@ enum class AiModel(
         minBytes = 600_000_000L,
         sizeText = "約 1.3 GB",
     ),
-    INKLING_VISION(
-        id = "inkling_vision",
-        label = "Inkling 2 Mini 看圖模組（裝了 Inkling 才需要）",
-        fileName = "mmproj-Inkling-2-Mini-BF16.gguf",
-        url = "https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF/resolve/main/mmproj-Inkling-2-Mini-BF16.gguf",
-        minBytes = 500_000_000L,
-        sizeText = "約 640 MB",
-        isLlm = false,
-    ),
     WAYFARER(
         id = "wayfarer2",
         label = "Wayfarer 2 12B（文字冒險專用，AI Dungeon 開源，英文模型，自動翻成中文）",
@@ -99,16 +57,6 @@ enum class AiModel(
         url = "https://huggingface.co/LatitudeGames/Wayfarer-2-12B-GGUF/resolve/main/Wayfarer-2-12B-Q4_K_M.gguf",
         minBytes = 7_000_000_000L,
         sizeText = "約 7.5 GB",
-        isLlm = false,
-        gguf = true,
-    ),
-    QWEN_RP(
-        id = "qwen25rp14b",
-        label = "Qwen2.5 14B 中文角色扮演（文字冒險用，大陸阿里 Qwen 改版，中文直接玩）",
-        fileName = "qwen2.5-14b-roleplay-zh-q4_k_m.gguf",
-        url = "https://huggingface.co/TouchNight/qwen2.5-14B-roleplay-zh-Q4_K_M-GGUF/resolve/main/qwen2.5-14b-roleplay-zh-q4_k_m.gguf",
-        minBytes = 8_500_000_000L,
-        sizeText = "約 9.0 GB",
         isLlm = false,
         gguf = true,
     ),
@@ -138,6 +86,17 @@ enum class AiModel(
     companion object {
         fun byId(id: String?): AiModel = entries.firstOrNull { it.id == id && it.isLlm } ?: G12B
         val llms get() = entries.filter { it.isLlm }
+        /** 已經移除的模型（Inkling、阿里巴巴 Qwen 系列）留下的檔案，刪掉騰出空間 */
+        private val REMOVED_FILES = listOf(
+            "Inkling-2-Mini-GSQ-RCO-Q2_K_XL.gguf", "mmproj-Inkling-2-Mini-BF16.gguf",
+            "Qwen3.5-4B_int8.litertlm", "Qwen3.5-2B_int8.litertlm", "Qwen3.5-0.8B_int8.litertlm",
+            "qwen2.5-14b-roleplay-zh-q4_k_m.gguf",
+        )
+        fun cleanupRemoved(ctx: Context) {
+            val d = dir(ctx)
+            for (n in REMOVED_FILES) { File(d, n).delete(); File(d, "$n.part").delete() }
+        }
+
         fun dir(ctx: Context): File =
             File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "models").also { it.mkdirs() }
     }
@@ -165,8 +124,7 @@ object Prefs {
     fun dual(ctx: Context): Boolean = sp(ctx).getBoolean("dual", true)
     fun setDual(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("dual", v).apply()
     /** 雙模型時，難題交給誰（12B 或 Inkling） */
-    fun smartModel(ctx: Context): AiModel =
-        if (sp(ctx).getString("smart", "g12b") == AiModel.INKLING.id) AiModel.INKLING else AiModel.G12B
+    fun smartModel(ctx: Context): AiModel = AiModel.G12B
     fun setSmartModel(ctx: Context, m: AiModel) = sp(ctx).edit().putString("smart", m.id).apply()
     fun dualActive(ctx: Context): Boolean = dual(ctx) && ModelStore.isReady(ctx, AiModel.E4B) && ModelStore.isReady(ctx, smartModel(ctx))
     /** 現在平常用的模型 */

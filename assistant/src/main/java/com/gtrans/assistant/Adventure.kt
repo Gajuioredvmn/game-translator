@@ -37,7 +37,7 @@ object Adventure {
     // ---------- Wayfarer（英文冒險模型）＋自動翻譯 ----------
 
     /** 可以當冒險主持人的專用模型 */
-    val GMS = listOf(AiModel.WAYFARER, AiModel.QWEN_RP, AiModel.HERMES4)
+    val GMS = listOf(AiModel.WAYFARER, AiModel.HERMES4)
 
     /** 選的主持人：null = 用平常的大腦（Gemma） */
     fun gm(ctx: Context): AiModel? {

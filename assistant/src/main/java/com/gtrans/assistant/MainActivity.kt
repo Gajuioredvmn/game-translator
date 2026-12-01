@@ -72,6 +72,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Thread { AiModel.cleanupRemoved(applicationContext) }.start()
         speaker = Speaker(this)
         buildUi()
         messages.addAll(ChatLog.load(this))
@@ -859,26 +860,14 @@ class MainActivity : Activity() {
                 unloadBrain { ensureLoaded(); showSettings() }
             }
         })
-        run {
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            row.addView(TextView(this).apply { text = "難題交給："; textSize = 14f })
-            val cur = Prefs.smartModel(this)
-            for ((label, m) in listOf("Gemma 12B" to AiModel.G12B, "Inkling 2 Mini" to AiModel.INKLING)) row.addView(TextView(this).apply {
-                text = label; textSize = 14f; setPadding(dp(12), dp(8), dp(12), dp(8))
-                setTextColor(if (cur == m) Color.WHITE else ACCENT_DARK)
-                background = round(if (cur == m) ACCENT_DARK else 0xFFE6F4F1.toInt(), 14)
-                setOnClickListener { Prefs.setSmartModel(this@MainActivity, m); unloadBrain { ensureLoaded(); showSettings() } }
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
-            col.addView(row)
-        }
-        val smartName = if (Prefs.smartModel(this) == AiModel.INKLING) "Inkling 2 Mini" else "12B"
+        val smartName = "12B"
         note(col, if (Prefs.dualActive(this)) "✅ 雙模型啟用中。說「認真想」「仔細分析」「寫程式」或問很長的問題，會自動交給 $smartName。"
             else "要 E4B 和 $smartName 都下載好才會啟用雙模型。")
         run {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             row.addView(TextView(this).apply { text = "文字冒險主持："; textSize = 14f })
             val cur = Adventure.gm(this)
-            val opts = listOf<Pair<String, AiModel?>>("平常的大腦" to null, "Wayfarer" to AiModel.WAYFARER, "中文角色扮演" to AiModel.QWEN_RP, "Hermes 4" to AiModel.HERMES4)
+            val opts = listOf<Pair<String, AiModel?>>("平常的大腦" to null, "Wayfarer" to AiModel.WAYFARER, "Hermes 4" to AiModel.HERMES4)
                 .filter { it.second == null || ModelStore.isReady(this, it.second!!) }
             val scroller = HorizontalScrollView(this)
             val inner = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
