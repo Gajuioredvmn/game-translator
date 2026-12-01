@@ -50,27 +50,27 @@ object GameMaker {
 
     fun unload() { runCatching { coder?.close() }; coder = null; coderModel = null }
 
-    /** 選寫程式的模型：大腦本身就是大模型就直接用它（避免兩個大模型擠爆記憶體） */
+    /** 寫程式的模型，越前面越會寫 */
+    private val CODERS = listOf(AiModel.NORTHCODE, AiModel.GPTOSS, AiModel.GEMMA26)
+
+    /** 選寫程式的模型（一次只留一個大模型在記憶體） */
     private fun pickLlama(ctx: Context, onStage: (String) -> Unit): Pair<Llama, AiModel> {
-        val big = listOf(AiModel.GPTOSS, AiModel.GEMMA26)
-        Assistant.brain?.let { b -> if (b.model in big) b.llamaOrNull()?.let { return it to b.model } }
-        // 自動切換開著：直接叫「難題大腦」換成會寫程式的那個（不會同時載兩個大模型）
-        if (Prefs.dualActive(ctx) && big.any { ModelStore.isReady(ctx, it) }) {
-            if (Assistant.smart?.model !in big) onStage("🎮 換成會寫程式的模型（約半分鐘）…")
-            Assistant.smartBrain(ctx, "寫程式")?.let { s -> if (s.model in big) s.llamaOrNull()?.let { return it to s.model } }
-        }
-        val m = listOf(AiModel.GPTOSS, AiModel.GEMMA26).firstOrNull { ModelStore.isReady(ctx, it) }
-            ?: throw IllegalStateException("做遊戲要用會寫程式的模型：請先到「設定 → 模型管理」下載「GPT-OSS 20B」（最會寫程式）或「Gemma 4 26B」")
+        val m = CODERS.firstOrNull { ModelStore.isReady(ctx, it) }
+            ?: throw IllegalStateException("做遊戲要用會寫程式的模型：請先到「設定 → 模型管理」下載「North Mini Code」（最會寫程式）或「GPT-OSS 20B」")
         coder?.let { if (coderModel == m) return it to m }
+        // 大腦本身就是這個模型：直接用（避免兩份大模型擠爆記憶體）
+        Assistant.brain?.let { b -> if (b.model == m) b.llamaOrNull()?.let { return it to m } }
+        Assistant.brain?.let { b -> if (b.model in CODERS) b.llamaOrNull()?.let { return it to b.model } }
         unload()
-        onStage("🎮 第一次要載入寫程式的模型（約半分鐘）…")
-        // 騰出記憶體：畫圖引擎、照片工具、冒險模型、雙模型的 12B 都先關掉
+        onStage("🎮 載入寫程式的模型（約半分鐘）…")
+        // 騰出記憶體：畫圖引擎、照片工具、冒險模型、難題大腦都先關掉
         runCatching { NpuDream.stop() }
         runCatching { PhotoTools.release() }
         runCatching { Adventure.unloadWayfarer() }
         Assistant.smart?.let { s -> Assistant.smart = null; runCatching { s.close() } }
         System.gc()
-        val l = Llama.load(m.file(ctx).absolutePath, null, 8192)
+        // 遊戲程式長，給它比較大的記憶（16K）
+        val l = Llama.load(m.file(ctx).absolutePath, null, 16384)
         coder = l; coderModel = m
         return l to m
     }
@@ -82,29 +82,55 @@ object GameMaker {
         "Use touchstart/touchmove/touchend with preventDefault, and also support mouse.\n" +
         "- Show the score, a clear game-over screen and a restart button. Simple sound effects with the Web Audio API are welcome.\n" +
         "- All on-screen text in Traditional Chinese (Taiwan). Put a short Chinese game name in <title>.\n" +
-        "- Keep it compact (about 150-300 lines) and make sure there are no bugs: every variable defined, the game loop uses requestAnimationFrame.\n" +
+        "- Make it a complete, polished game with real depth when asked (levels, enemies, upgrades, menus, saving high scores in localStorage). " +
+        "Organize the code cleanly (classes / sections). Make sure there are no bugs: every variable defined, the game loop uses requestAnimationFrame.\n" +
         "- Output ONLY the code inside one ```html code block, no explanation."
+
+    private const val PATCH_RULES = "Return ONLY edit blocks in this exact format (one block per change, as many as needed):\n" +
+        "<<<<<<< SEARCH\n(exact lines copied from the current file, enough to be unique)\n=======\n(the new lines)\n>>>>>>> REPLACE\n" +
+        "Do not output the whole file. Do not explain."
+
+    /** 去掉思考過程和特殊符號，只留正式回答 */
+    private fun clean(s0: String): String {
+        var s = Brain.stripThink(s0)
+        listOf("<|END_THINKING|>", "<|END_OF_THINKING|>", "</think>").forEach { t ->
+            val k = s.lastIndexOf(t); if (k >= 0) s = s.substring(k + t.length)
+        }
+        if (s.contains("<|START_THINKING|>")) return ""   // 還在想
+        return s.replace(Regex("<\\|[A-Za-z_0-9]+\\|>"), "")
+    }
 
     /** 在 AI 執行緒呼叫：做新遊戲或改目前的遊戲，回傳存好的檔案 */
     fun build(ctx: Context, request: String, modify: Boolean, onStage: (String) -> Unit): File {
         val (l, m) = pickLlama(ctx, onStage)
         val sys = (if (m == AiModel.GPTOSS) "Reasoning: low\n" else "") + SYSTEM
-        val old = if (modify) last(ctx)?.readText() else null
-        val user = if (old != null)
-            "Here is the current game:\n```html\n$old\n```\n\nThe player asks for this change (in Chinese): $request\n" +
-                "Apply the change, fix any bugs you notice, and return the COMPLETE updated HTML file."
-        else "Make this game (request in Chinese): $request"
-        onStage(if (modify) "🛠️ 改遊戲中…" else "🎮 寫遊戲中…")
-        running = l
-        val out = try {
-            l.write(sys, user, 6000, 0.4f) { p ->
-                val code = Brain.stripThink(p)
-                onStage(if (code.isBlank()) "🤔 先想想怎麼做…" else
-                    (if (modify) "🛠️ 改遊戲中… 已寫 " else "🎮 寫遊戲中… 已寫 ") + code.count { it == '\n' } + " 行（大約要 2～5 分鐘）")
-            }
-        } finally { running = null }
-        val html = extract(Brain.stripThink(out))
-            ?: throw IllegalStateException(if (old != null) "遊戲程式太長，改不動了。可以說「做一個新的…」重新做一個簡單一點的" else "沒寫出完整的遊戲程式，再說一次試試（可以把遊戲說得簡單一點）")
+        val oldFile = if (modify) last(ctx) else null
+        val old = oldFile?.readText()
+        val tag = if (modify) "🛠️ 改遊戲中…" else "🎮 寫遊戲中…"
+        fun gen(user: String, maxTok: Int): String {
+            onStage(tag)
+            running = l
+            try {
+                return clean(l.write(sys, user, maxTok, 0.4f) { p ->
+                    val code = clean(p)
+                    onStage(if (code.isBlank()) "🤔 先想想怎麼做…" else "$tag 已寫 ${code.count { it == '\n' }} 行（${m.label.substringBefore('（')}，大遊戲要十幾分鐘）")
+                })
+            } finally { running = null }
+        }
+        var html: String? = null
+        if (old != null) {
+            // 改遊戲：只寫要改的地方（快很多，遊戲再大也改得動）
+            val out = runCatching { gen("Here is the current game file:\n```html\n$old\n```\n\nThe player asks for this change (in Chinese): $request\n" +
+                "Apply the change and fix any bugs you notice.\n$PATCH_RULES", 6000) }.getOrNull()
+            html = out?.let { applyPatches(old, it) }
+            // 改不上去：遊戲不大的話整個重寫
+            if (html == null && old.length < 14000) html = extract(gen("Here is the current game:\n```html\n$old\n```\n\nThe player asks for this change (in Chinese): $request\n" +
+                "Apply the change, fix any bugs you notice, and return the COMPLETE updated HTML file.", 9000))
+            if (html == null) throw IllegalStateException("這次沒改成功，換個說法再試一次（一次改一件事比較容易成功）")
+        } else {
+            html = extract(gen("Make this game (request in Chinese): $request", 12000))
+                ?: throw IllegalStateException("沒寫出完整的遊戲程式，再說一次試試（可以先做簡單版，再一步一步說要加什麼）")
+        }
         val title = Regex("<title>(.*?)</title>", RegexOption.IGNORE_CASE).find(html)?.groupValues?.get(1)?.trim()
             ?.replace(Regex("[\\\\/:*?\"<>|]"), "")?.take(20)?.ifEmpty { null } ?: "小遊戲"
         val f = File(dir(ctx), "${title}_${System.currentTimeMillis()}.html")
@@ -114,11 +140,28 @@ object GameMaker {
         return f
     }
 
+    /** 套用「SEARCH／REPLACE」修改；一個都沒套上就回傳 null */
+    private fun applyPatches(old: String, out: String): String? {
+        val re = Regex("<{5,}\\s*SEARCH\\s*\\n([\\s\\S]*?)\\n={5,}\\s*\\n([\\s\\S]*?)\\n?>{5,}\\s*REPLACE")
+        var cur = old; var ok = 0
+        for (mt in re.findAll(out)) {
+            val find = mt.groupValues[1]; val repl = mt.groupValues[2]
+            if (find.isBlank()) continue
+            val i = cur.indexOf(find)
+            if (i >= 0) { cur = cur.substring(0, i) + repl + cur.substring(i + find.length); ok++; continue }
+            // 空白不一樣也試著對上（每行去頭尾空白比對）
+            val lines = cur.split('\n'); val fl = find.trim().split('\n').map { it.trim() }
+            var hit = -1
+            for (s in 0..lines.size - fl.size) if (fl.indices.all { lines[s + it].trim() == fl[it] }) { hit = s; break }
+            if (hit >= 0) { cur = (lines.take(hit) + repl.split('\n') + lines.drop(hit + fl.size)).joinToString("\n"); ok++ }
+        }
+        return if (ok > 0 && cur.contains("<script", true)) cur else null
+    }
+
     /** 從模型的回答抓出 HTML */
     private fun extract(s: String): String? {
-        Regex("```(?:html)?\\s*\\n([\\s\\S]*?)```", RegexOption.IGNORE_CASE).find(s)?.groupValues?.get(1)?.let { c ->
-            if (c.contains("<script", true)) return c.trim()
-        }
+        Regex("```(?:html)?\\s*\\n([\\s\\S]*?)```", RegexOption.IGNORE_CASE).findAll(s).map { it.groupValues[1] }
+            .lastOrNull { it.contains("<script", true) }?.let { return it.trim() }
         val a = Regex("<!DOCTYPE html|<html", RegexOption.IGNORE_CASE).find(s)?.range?.first ?: return null
         val e = s.lastIndexOf("</html>", ignoreCase = true)
         val c = if (e > a) s.substring(a, e + 7) else s.substring(a)

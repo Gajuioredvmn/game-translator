@@ -328,6 +328,29 @@ class MainActivity : Activity() {
                 return
             }
         }
+        // 手動換模型：「換成 GPT」「用 Gemma 26B 回答」「換回自動」
+        if (audio == null && image == null) Regex("^(請)?(換成|換回|換到|改用|切換到|切換成|切換|用)\\s*(自動|gemma\\s*26b?|26b|gpt-?oss|gpt|north|寫程式的|e4b|快速|12b)(模型)?(來)?(回答)?[。！!]?$", RegexOption.IGNORE_CASE)
+            .find(text.trim())?.let { mt ->
+                val k = mt.groupValues[3].lowercase().replace(" ", "")
+                val (id, name) = when {
+                    k == "自動" -> null to "自動切換"
+                    k.startsWith("gemma") || k == "26b" -> AiModel.GEMMA26.id to "Gemma 26B"
+                    k.startsWith("gpt") -> AiModel.GPTOSS.id to "GPT-OSS"
+                    k == "north" || k == "寫程式的" -> AiModel.NORTHCODE.id to "North Mini Code"
+                    k == "12b" -> AiModel.G12B.id to "12B"
+                    else -> "fast" to "E4B（最快）"
+                }
+                val ready = id == null || id == "fast" || ModelStore.isReady(this, AiModel.entries.first { it.id == id })
+                val u = ChatMsg(true, text); messages.add(u); addBubble(u)
+                val msg = when {
+                    !Prefs.dualActive(this) -> "要先在設定把主要模型選 E4B、打開雙模型，才能切換。"
+                    !ready -> "還沒下載「$name」，先到「設定 → 模型管理」下載。"
+                    else -> { Prefs.setForced(this, id); if (id == null) "好，改回自動切換：平常 E4B，寫程式換寫程式的模型，難題換 Gemma 26B。" else "好，接下來都用 $name 回答（第一次要載入約半分鐘）。說「換回自動」就恢復。" }
+                }
+                val r = ChatMsg(false, msg); messages.add(r); addBubble(r)
+                scrollDown(); ChatLog.save(this, messages)
+                return
+            }
         // 做小遊戲／改遊戲／玩遊戲
         if (audio == null && image == null && !Adventure.active(this)) GameMaker.detect(this, text)?.let { kind ->
             val u = ChatMsg(true, text); messages.add(u); addBubble(u)

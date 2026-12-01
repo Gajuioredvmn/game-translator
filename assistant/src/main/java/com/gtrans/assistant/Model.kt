@@ -63,6 +63,19 @@ enum class AiModel(
         sizeText = "約 12.1 GB",
         gguf = true,
     ),
+    NORTHCODE(
+        id = "north_mini_code",
+        label = "North Mini Code 30B（加拿大 Cohere，寫程式專用、最會做遊戲；每次只動 3B）",
+        fileName = "North-Mini-Code-1.0.Q3_K_M.gguf",
+        url = "https://huggingface.co/mradermacher/North-Mini-Code-1.0-GGUF/resolve/main/North-Mini-Code-1.0.Q3_K_M.gguf",
+        minBytes = 13_500_000_000L,
+        sizeText = "約 14.9 GB",
+        isLlm = false,
+        gguf = true,
+        // 重要度校正版（品質較好），找不到就用一般版
+        fast = listOf("North-Mini-Code-1.0.i1-Q3_K_M.gguf" to "https://huggingface.co/mradermacher/North-Mini-Code-1.0-i1-GGUF/resolve/main/North-Mini-Code-1.0.i1-Q3_K_M.gguf"),
+        fastMinBytes = 13_500_000_000L,
+    ),
     LFM8B(
         id = "lfm25_8b_a1b",
         label = "LFM2.5 8B-A1B（美國 Liquid AI，8B 知識、跑起來像 1B 一樣快；自動中英翻譯）",
@@ -187,15 +200,20 @@ object Prefs {
     fun dual(ctx: Context): Boolean = sp(ctx).getBoolean("dual", true)
     fun setDual(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("dual", v).apply()
     private val CODE = Regex("程式|程式碼|code|python|javascript|kotlin|java|html|css|sql|bug|演算法|數學|計算|算式|方程|微積分|機率|證明|邏輯|推理|謎題", RegexOption.IGNORE_CASE)
-    private val SMART = listOf(AiModel.GEMMA26, AiModel.G12B, AiModel.GPTOSS)
+    private val SMART = listOf(AiModel.GEMMA26, AiModel.G12B, AiModel.GPTOSS, AiModel.NORTHCODE)
     /** 自動切換：程式、數學、邏輯 → GPT-OSS；其他難題 → Gemma 26B（沒有就 12B） */
+    /** 手動指定：模型 id、"fast"（都用 E4B）、null（自動） */
+    fun forced(ctx: Context): String? = sp(ctx).getString("forced_model", null)
+    fun setForced(ctx: Context, v: String?) = sp(ctx).edit().putString("forced_model", v).apply()
+
     fun smartModel(ctx: Context, text: String = ""): AiModel {
-        if (CODE.containsMatchIn(text) && ModelStore.isReady(ctx, AiModel.GPTOSS)) return AiModel.GPTOSS
+        forced(ctx)?.let { id -> SMART.firstOrNull { it.id == id && ModelStore.isReady(ctx, it) }?.let { return it } }
+        if (CODE.containsMatchIn(text)) listOf(AiModel.NORTHCODE, AiModel.GPTOSS).firstOrNull { ModelStore.isReady(ctx, it) }?.let { return it }
         return SMART.firstOrNull { ModelStore.isReady(ctx, it) } ?: AiModel.G12B
     }
     /** 設定頁顯示用：有哪些大腦可以自動切換 */
     fun smartNames(ctx: Context): String = SMART.filter { ModelStore.isReady(ctx, it) }
-        .joinToString("、") { when (it) { AiModel.GEMMA26 -> "Gemma 26B"; AiModel.G12B -> "12B"; else -> "GPT-OSS" } }
+        .joinToString("、") { when (it) { AiModel.GEMMA26 -> "Gemma 26B"; AiModel.G12B -> "12B"; AiModel.NORTHCODE -> "North Mini Code"; else -> "GPT-OSS" } }
     fun setSmartModel(ctx: Context, m: AiModel) = sp(ctx).edit().putString("smart", m.id).apply()
     /** 雙模型只在選 E4B 或 12B 時啟用；選了別的模型就照你選的用 */
     fun dualActive(ctx: Context): Boolean = dual(ctx) && model(ctx) in listOf(AiModel.E4B, AiModel.G12B) &&
