@@ -13,7 +13,7 @@ object Adventure {
     fun theme(ctx: Context): String? = sp(ctx).getString("adv_theme", null)
     fun active(ctx: Context) = theme(ctx) != null
 
-    private val START = Regex("(開始|玩|來|想|要|帶我|陪我|一起).{0,6}(文字冒險|冒險遊戲|冒險|文字遊戲|角色扮演|跑團)|(wayfarer|hermes).{0,6}(玩|冒險|主持)", RegexOption.IGNORE_CASE)
+    private val START = Regex("(開始|玩|來|想|要|帶我|陪我|一起).{0,6}(文字冒險|冒險遊戲|冒險|文字遊戲|角色扮演|跑團)|(wayfarer|muse).{0,6}(玩|冒險|主持)", RegexOption.IGNORE_CASE)
     private val END = Regex("(結束|停止|退出|不玩|離開|關掉|中止|別玩)(了)?.{0,3}(冒險|遊戲)|^(不玩了|結束|停|離開)$")
 
     /** 開始或結束冒險的指令。回傳 null = 不是；否則 first = 要交給 AI 的話（null 表示不用問 AI），second = 要顯示的話 */
@@ -129,7 +129,7 @@ object Adventure {
     // ---------- Wayfarer（英文冒險模型）＋自動翻譯 ----------
 
     /** 可以當冒險主持人的專用模型 */
-    val GMS = listOf(AiModel.WAYFARER, AiModel.MUSE, AiModel.HERMES4)
+    val GMS = listOf(AiModel.WAYFARER, AiModel.MUSE)
 
     /** 選的主持人：null = 用平常的大腦（Gemma） */
     fun gm(ctx: Context): AiModel? {

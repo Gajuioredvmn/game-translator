@@ -280,7 +280,7 @@ class MainActivity : Activity() {
         if (busy) return
         speaker.stop()
         var aiText = text
-        // 附照片＋說「放大／去背／景深」：直接用照片工具
+        // 附照片＋說「去背」：直接用照片工具
         if (image != null && imagePath != null) PhotoTools.detect(text)?.let { tool ->
             val u = ChatMsg(true, text, imagePath); messages.add(u); addBubble(u)
             val r = ChatMsg(false, "${tool.label}處理中…"); messages.add(r)
@@ -937,7 +937,7 @@ class MainActivity : Activity() {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             row.addView(TextView(this).apply { text = "文字冒險主持："; textSize = 14f })
             val cur = Adventure.gm(this)
-            val opts = listOf<Pair<String, AiModel?>>("平常的大腦" to null, "Wayfarer" to AiModel.WAYFARER, "Muse" to AiModel.MUSE, "Hermes 4" to AiModel.HERMES4)
+            val opts = listOf<Pair<String, AiModel?>>("平常的大腦" to null, "Wayfarer" to AiModel.WAYFARER, "Muse" to AiModel.MUSE)
                 .filter { it.second == null || ModelStore.isReady(this, it.second!!) }
             val scroller = HorizontalScrollView(this)
             val inner = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }

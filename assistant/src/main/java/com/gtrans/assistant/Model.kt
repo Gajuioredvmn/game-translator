@@ -97,25 +97,6 @@ enum class AiModel(
         isLlm = false,
         gguf = true,
     ),
-    HERMES4(
-        id = "hermes4_14b",
-        label = "Hermes 4 14B（文字冒險用，美國 Nous Research，中英都行、劇情聰明）",
-        fileName = "NousResearch_Hermes-4-14B-Q4_K_M.gguf",
-        url = "https://huggingface.co/bartowski/NousResearch_Hermes-4-14B-GGUF/resolve/main/NousResearch_Hermes-4-14B-Q4_K_M.gguf",
-        minBytes = 8_500_000_000L,
-        sizeText = "約 9.0 GB",
-        isLlm = false,
-        gguf = true,
-    ),
-    UPSCALE(
-        id = "upscale",
-        label = "照片放大變清楚（Real-ESRGAN，附照片說「放大」）",
-        fileName = "realesr-general-x4v3.onnx",
-        url = "https://huggingface.co/CoderViking/realesr-general-x4v3-onnx/resolve/main/realesr-general-x4v3.onnx",
-        minBytes = 4_000_000L,
-        sizeText = "約 5 MB",
-        isLlm = false,
-    ),
     RMBG(
         id = "rmbg14",
         label = "照片去背（BRIA RMBG-1.4，非商業授權，附照片說「去背」）",
@@ -123,15 +104,6 @@ enum class AiModel(
         url = "https://huggingface.co/briaai/RMBG-1.4/resolve/main/onnx/model_quantized.onnx",
         minBytes = 40_000_000L,
         sizeText = "約 44 MB",
-        isLlm = false,
-    ),
-    DEPTH(
-        id = "depth_v2s",
-        label = "照片景深圖（Depth Anything V2，附照片說「景深」）",
-        fileName = "depth-anything-v2-small-int8.onnx",
-        url = "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_int8.onnx",
-        minBytes = 25_000_000L,
-        sizeText = "約 27 MB",
         isLlm = false,
     ),
     VOICE(
@@ -150,11 +122,13 @@ enum class AiModel(
     companion object {
         fun byId(id: String?): AiModel = entries.firstOrNull { it.id == id && it.isLlm } ?: G12B
         val llms get() = entries.filter { it.isLlm }
-        /** 已經移除的模型（Inkling、阿里巴巴 Qwen 系列）留下的檔案，刪掉騰出空間 */
+        /** 已經移除的模型（Inkling、阿里巴巴 Qwen 系列、大陸相關模型）留下的檔案，刪掉騰出空間 */
         private val REMOVED_FILES = listOf(
             "Inkling-2-Mini-GSQ-RCO-Q2_K_XL.gguf", "mmproj-Inkling-2-Mini-BF16.gguf",
             "Qwen3.5-4B_int8.litertlm", "Qwen3.5-2B_int8.litertlm", "Qwen3.5-0.8B_int8.litertlm",
             "qwen2.5-14b-roleplay-zh-q4_k_m.gguf",
+            // 大陸相關：Hermes 4（底子是阿里 Qwen）、Real-ESRGAN（騰訊）、Depth Anything（字節）
+            "NousResearch_Hermes-4-14B-Q4_K_M.gguf", "realesr-general-x4v3.onnx", "depth-anything-v2-small-int8.onnx",
         )
         fun cleanupRemoved(ctx: Context) {
             val d = dir(ctx)
