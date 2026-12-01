@@ -143,7 +143,7 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
         if (cancelled) return ansEn
         onPartial("（翻成中文中…）")
         val zh = l.once("把使用者給的英文翻成自然流暢的台灣繁體中文，保留原本的格式（條列、編號）和意思，不要加任何說明。只輸出翻譯。", ansEn, 1536).trim()
-        return stripThink(zh).ifEmpty { ansEn }
+        return tidy(zh).ifEmpty { ansEn }
     }
 
     /**
@@ -155,12 +155,12 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
             if (image != null) {
                 if (!l.canSee) throw IllegalStateException("要先在「模型管理」下載 Inkling 看圖模組")
                 val (rgb, w, h) = toRgb(image)
-                return stripThink(l.chatImage(sys(), text, rgb, w, h) { onPartial(stripThink(it)) }).trim()
+                return tidy(l.chatImage(sys(), text, rgb, w, h) { onPartial(tidy(it)) }).trim()
             }
             if (audio != null) throw IllegalStateException("這個模型不能聽聲音")
             if (model == AiModel.LFM8B) return lfmTranslated(l, text, onPartial)
             val think = false
-            return stripThink(l.chat(sys(), text, think) { onPartial(stripThink(it)) }).trim()
+            return tidy(l.chat(sys(), text, think) { onPartial(tidy(it)) }).trim()
         }
         if (needReset || conv == null) { needReset = false; newConversation() }
         val c = conv ?: throw IllegalStateException("模型還沒載入")
@@ -236,7 +236,7 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
         c.sendMessageAsync(Contents.of(*parts.toTypedArray()), object : MessageCallback {
             override fun onMessage(message: Message) {
                 val now = android.os.SystemClock.uptimeMillis()
-                val snapshot = stripThink(synchronized(acc) { acc.append(message.toString()); acc.toString() })
+                val snapshot = tidy(synchronized(acc) { acc.append(message.toString()); acc.toString() })
                 if (now - lastPush > 80) {
                     lastPush = now
                     runCatching { onPartial(snapshot) }
@@ -257,7 +257,7 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
                 break
             }
         }
-        val out = stripThink(synchronized(acc) { acc.toString() })
+        val out = tidy(synchronized(acc) { acc.toString() })
         error?.let { if (out.isEmpty() && !cancelled) throw it }
         return out.trim()
     }
@@ -300,8 +300,19 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
             var t = s.replace(Regex("<think>[\\s\\S]*?</think>"), "")
             val open = t.indexOf("<think>")
             if (open >= 0) t = t.substring(0, open)
+            // Gemma 4：思考區塊是 <|channel>thought … <channel|>，不顯示
+            t = t.replace(Regex("<\\|channel>thought[\\s\\S]*?<channel\\|>"), "")
+            val g = t.indexOf("<|channel>thought")
+            if (g >= 0) t = t.substring(0, g)
+            // 其他漏出來的特殊符號（<|xxx>、<xxx|>、<|xxx|>）
+            t = t.replace(Regex("<\\|[A-Za-z_0-9]+\\|?>|<[A-Za-z_0-9]+\\|>"), "")
             return t.trimStart()
         }
+
+        /** 聊天回答：再拿掉 Markdown 粗體／標題符號（畫面不支援，會顯示成 ** 和 #） */
+        fun tidy(s: String): String = stripThink(s)
+            .replace("**", "")
+            .replace(Regex("(?m)^#{1,6}\\s+"), "")
 
         fun systemPrompt(ctx: Context): String {
             if (Adventure.active(ctx)) return Adventure.systemPrompt(ctx)
