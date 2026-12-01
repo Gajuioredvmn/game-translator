@@ -160,12 +160,25 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
         return try {
             run(c, parts, onPartial)
         } catch (t: Throwable) {
-            // 對話卡在「已取消」：換一段新對話再試一次
-            if (t.message?.contains("cancel", ignoreCase = true) == true) {
-                newConversation()
-                val c2 = conv ?: throw t
+            if (cancelled) throw t
+            // 對話卡住（已取消、對話太長、引擎內部錯誤 Status Code 13 等）：換一段新對話再試
+            android.util.Log.w("Brain", "ask failed, retry with new conversation", t)
+            newConversation()
+            val c2 = conv ?: throw t
+            try {
                 run(c2, parts, onPartial)
-            } else throw t
+            } catch (t2: Throwable) {
+                if (cancelled) throw t2
+                // 還是不行：可能記憶體不夠，先關掉 NPU 畫圖引擎和冒險模型再試最後一次
+                runCatching { NpuDream.stop() }
+                runCatching { Adventure.unloadWayfarer() }
+                System.gc()
+                newConversation()
+                val c3 = conv ?: throw t2
+                try { run(c3, parts, onPartial) } catch (t3: Throwable) {
+                    throw IllegalStateException("模型出錯了（${t3.message?.take(80)}）。請按「新對話」再試；一直這樣的話，關掉其他 App 或重開離線助理", t3)
+                }
+            }
         }
     }
 
