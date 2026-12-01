@@ -4,15 +4,13 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api repos/k2-fsa/sherpa-onnx/releases/tags/tts-models --paginate --jq '.assets[] | .name + " " + (.size|tostring)' | grep -i -E "kokoro|kitten" 
-          curl -sL https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-android-static-link-onnxruntime.tar.bz2 -o s.tar.bz2
-          tar tjvf s.tar.bz2 | grep -i arm64
-          git clone -q --depth 1 --branch v2.0.3 https://github.com/k2-fsa/sherpa-onnx sh
-          ls sh/sherpa-onnx/kotlin-api/
-          grep -n "external fun\|class OfflineTts\b\|data class OfflineTtsKokoroModelConfig" -A2 sh/sherpa-onnx/kotlin-api/Tts.kt | head -60
-          grep -n "data class OfflineWhisperModelConfig\|data class OfflineModelConfig" -A25 sh/sherpa-onnx/kotlin-api/OfflineRecognizer.kt | head -60
-          grep -n "loadLibrary" -r sh/sherpa-onnx/kotlin-api/ | head
-          grep -n "data class VadModelConfig\|data class SileroVadModelConfig" -A14 sh/sherpa-onnx/kotlin-api/Vad.kt | head -40
+      - run: |
+          t(){ echo "== $1"; curl -s "https://huggingface.co/api/models/$1/tree/main${2:+/$2}" | python3 -c "import json,sys;[print(f['path'],f.get('size')) for f in json.load(sys.stdin) if isinstance(f,dict)]" 2>/dev/null; }
+          s(){ echo "## $1"; curl -s "https://huggingface.co/api/models?search=$1&limit=12" | python3 -c "import json,sys;[print(m['id']) for m in json.load(sys.stdin)]"; }
+          t onnx-community/depth-anything-v2-small onnx
+          t briaai/RMBG-1.4 onnx
+          t onnx-community/BiRefNet_lite-ONNX onnx
+          s realesrgan-onnx; s Real-ESRGAN-x4plus-onnx; s realesr-general-x4v3
+          t qualcomm/Real-ESRGAN-General-x4v3
+          t qualcomm/Real-ESRGAN-x4plus
+          t imgdesignart/realesrgan-x4-onnx
