@@ -4,12 +4,9 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          s(){ echo "## search $1"; curl -s "https://huggingface.co/api/models?search=$1&limit=25" | python3 -c "import json,sys;[print(m['id']) for m in json.load(sys.stdin)]"; }
-          s Breeze-ASR; s breeze-asr; s BreezyVoice; s breezyvoice
-          t(){ echo "== $1"; curl -s "https://huggingface.co/api/models/$1/tree/main" | python3 -c "import json,sys;[print(f['path'],f.get('size')) for f in json.load(sys.stdin) if isinstance(f,dict)]"; }
-          t MediaTek-Research/Breeze-ASR-25; t MediaTek-Research/Breeze-ASR-26; t MediaTek-Research/BreezyVoice
-          gh api repos/k2-fsa/sherpa-onnx/releases/tags/asr-models --paginate --jq '.assets[].name' | grep -i -E "breeze|taiwan|tw" | head
-          gh api repos/k2-fsa/sherpa-onnx/releases/tags/tts-models --paginate --jq '.assets[].name' | grep -i -E "breeze|taiwan|tw|cosy" | head
+      - run: |
+          t(){ echo "== $1"; curl -s "https://huggingface.co/api/models/$1/tree/main${2:+/$2}" | python3 -c "import json,sys;[print(f['path'],f.get('size')) for f in json.load(sys.stdin) if isinstance(f,dict)]"; }
+          t MediaTek-Research/Breeze-ASR-25-onnx-250806; t a2d8a4v/Breeze-ASR-25-ONNX; t BricksDisplay/BreezyVoice-GGUF; t lsheep/Breeze-ASR-25-ggml
+          curl -sL https://huggingface.co/MediaTek-Research/Breeze-ASR-25-onnx-250806/raw/main/README.md | head -60
+          curl -sL https://huggingface.co/BricksDisplay/BreezyVoice-GGUF/raw/main/README.md | head -60
+          curl -sL https://huggingface.co/MediaTek-Research/Breeze-ASR-26/raw/main/README.md | head -40
