@@ -20,6 +20,8 @@ object Adventure {
     fun command(ctx: Context, raw: String): Pair<String?, String>? {
         val text = raw.trim()
         saveCommand(ctx, text)?.let { return it }
+        if (active(ctx) && Regex("^(狀態|我的狀態|角色|數值|背包|看背包|查看狀態)[？?。]?$").containsMatchIn(text))
+            return null to Stats.load(ctx).sheet()
         if (active(ctx) && END.containsMatchIn(text)) {
             cancel()
             sp(ctx).edit().remove("adv_theme").apply()
@@ -52,6 +54,7 @@ object Adventure {
         pending = null
         val o = org.json.JSONObject().put("theme", theme).put("gm", gm(ctx)?.id ?: "brain")
             .put("time", System.currentTimeMillis()).put("turns", org.json.JSONArray()).put("llm", org.json.JSONArray())
+            .put("stats", Stats().toJson())
         runCatching { saveFile(ctx, "auto").writeText(o.toString()) }
     }
 
@@ -138,7 +141,7 @@ object Adventure {
     fun setGm(ctx: Context, m: AiModel?) = sp(ctx).edit().putString("adv_gm", m?.id ?: "brain").apply()
 
     /** 冒險中而且有專用主持人模型 */
-    fun useWayfarer(ctx: Context) = active(ctx) && gm(ctx) != null
+    fun useWayfarer(ctx: Context) = active(ctx)
 
     private var wf: Llama? = null
     private var wfModel: AiModel? = null
@@ -181,9 +184,24 @@ object Adventure {
     }
 
     /** 在 AI 執行緒呼叫：一回合冒險（中文進、中文出） */
-    private fun wayfarerTurn(ctx: Context, zh: String, starting: Boolean, onStage: (String) -> Unit): String {
-        val m = gm(ctx) ?: throw IllegalStateException("沒有冒險模型")
+    private fun storyTurn(ctx: Context, zh: String, starting: Boolean, onStage: (String) -> Unit): String {
+        val m = gm(ctx) ?: return brainTurn(ctx, zh, onStage)
         if (m != AiModel.WAYFARER && m != AiModel.MUSE) return chineseTurn(ctx, m, zh, starting, onStage)
+        return wayfarerTurn(ctx, m, zh, starting, onStage)
+    }
+
+    /** 用平常的大腦主持 */
+    private fun brainTurn(ctx: Context, zh: String, onStage: (String) -> Unit): String {
+        val b = (if (Prefs.dualActive(ctx)) Assistant.smartBrain(ctx) else null) ?: Assistant.brain ?: throw IllegalStateException("模型還沒準備好")
+        onStage("🎲 主持人寫劇情中…")
+        val full = b.ask(zh, null, null) { p -> onStage(Actions.split(p).first.ifEmpty { "…" }) }
+        val (shown, acts) = Actions.split(full)
+        val pics = acts.filter { it.optString("做") == "畫圖" }.take(1)
+        val res = pics.map { a -> var r = ""; val l = java.util.concurrent.CountDownLatch(1); main.post { r = Actions.run(ctx, a); l.countDown() }; l.await(); r }
+        return (shown.trim() + res.joinToString("") { "\n$it" }).trim()
+    }
+
+    private fun wayfarerTurn(ctx: Context, m: AiModel, zh: String, starting: Boolean, onStage: (String) -> Unit): String {
         val brain = Assistant.brain ?: throw IllegalStateException("模型還沒準備好")
         val w = gmLlama(ctx, m, onStage)
         if (starting) { w.newChat(); turns = 0 }
@@ -218,11 +236,32 @@ object Adventure {
         val starting = zh.startsWith("（遊戲開始")
         Assistant.busy = true
         Assistant.worker.execute {
-            val r = runCatching { wayfarerTurn(app, zh, starting) { s -> main.post { onStage(s) } } }
-            r.onSuccess { record(app, zh, it) }
+            val r = runCatching {
+                val st = Stats.load(app)
+                if (st.dead && !starting && !zh.startsWith("（讀檔"))
+                    return@runCatching "💀 你已經倒下了。說「讀檔」回到存檔，或「開始冒險」重新開始。"
+                // 擲骰判定（開場、讀檔不用）
+                val (input, dice) = if (starting || zh.startsWith("（讀檔")) zh to null else {
+                    val d = Stats.roll(st)
+                    (zh + "\n（系統判定：${d.text}。請照這個結果描述）") to d
+                }
+                val story = storyTurn(app, input, starting) { s -> main.post { onStage(s) } }
+                postStage("🎲 結算數值…", onStage)
+                val after = Stats.settle(app, st, zh, story)
+                record(app, zh, story)
+                buildString {
+                    if (dice != null) append("🎲 ").append(dice.text).append("\n\n")
+                    append(story)
+                    append("\n\n").append(after.line())
+                    if (after.levelUpMsg != null) append("\n").append(after.levelUpMsg)
+                    if (after.dead) append("\n💀 你倒下了……說「讀檔」回到存檔，或「開始冒險」重新開始。")
+                }
+            }
             main.post { Assistant.busy = false; onDone(r) }
         }
     }
+
+    private fun postStage(s: String, f: (String) -> Unit) { main.post { f(s) } }
 
     /** 冒險中的系統指令（取代一般助理的指令） */
     fun systemPrompt(ctx: Context): String {
@@ -233,7 +272,7 @@ object Adventure {
         sb.append("- 一律用台灣繁體中文。每回合先用 3～6 句生動描述玩家看到、聽到、遇到的事（第二人稱「你」），有畫面感、有懸念。\n")
         sb.append("- 結尾列出 3 個編號選項（1. 2. 3.），並提醒玩家也可以自由說想做什麼。\n")
         sb.append("- 玩家的選擇要真的有後果：可能成功、受傷、失敗甚至死亡；不要每次都讓玩家順利過關。死亡時描述結局並問要不要重來。\n")
-        sb.append("- 記住玩家的狀態（生命、道具、同伴、任務），偶爾用一行【狀態】簡短列出。\n")
+        sb.append("- 系統會幫玩家擲骰判定（寫在玩家行動後面），請照判定結果描述成功或失敗；生命、經驗、金錢、背包由系統記錄，你不要自己寫數值或狀態欄。\n")
         sb.append("- 不要替玩家做決定，也不要一次推進太多劇情。\n")
         sb.append("- 不要寫色情內容。\n")
         if (canDraw) {
@@ -245,5 +284,85 @@ object Adventure {
         }
         sb.append("- 玩家說「結束冒險」時遊戲會自動結束，你不用處理。\n")
         return sb.toString()
+    }
+}
+
+
+/** RPG 數值：生命、等級、經驗、金錢、背包，跟存檔放在一起 */
+class Stats(
+    var hp: Int = 20, var maxHp: Int = 20, var level: Int = 1, var exp: Int = 0,
+    var gold: Int = 10, var bag: MutableList<String> = mutableListOf(),
+) {
+    var levelUpMsg: String? = null
+    val dead get() = hp <= 0
+    fun need() = level * 100
+
+    fun toJson(): org.json.JSONObject = org.json.JSONObject().put("hp", hp).put("maxHp", maxHp).put("level", level)
+        .put("exp", exp).put("gold", gold).put("bag", org.json.JSONArray(bag))
+
+    fun line(): String = "【❤️ $hp/$maxHp｜⭐ Lv$level（$exp/${need()}）｜💰 $gold" +
+        (if (bag.isEmpty()) "" else "｜🎒 " + bag.take(6).joinToString("、") + (if (bag.size > 6) "…" else "")) + "】"
+
+    fun sheet(): String = "📜 角色狀態\n❤️ 生命 $hp / $maxHp\n⭐ 等級 $level（經驗 $exp / ${need()}）\n💰 金錢 $gold\n🎒 背包：" +
+        (if (bag.isEmpty()) "（空的）" else bag.joinToString("、"))
+
+    data class Dice(val value: Int, val text: String)
+
+    companion object {
+        private fun file(ctx: android.content.Context) = java.io.File(java.io.File(ctx.filesDir, "adventure"), "auto.json")
+
+        fun load(ctx: android.content.Context): Stats = runCatching {
+            val o = org.json.JSONObject(file(ctx).readText()).getJSONObject("stats")
+            val bagArr = o.optJSONArray("bag") ?: org.json.JSONArray()
+            Stats(o.optInt("hp", 20), o.optInt("maxHp", 20), o.optInt("level", 1), o.optInt("exp", 0), o.optInt("gold", 10),
+                MutableList(bagArr.length()) { bagArr.getString(it) })
+        }.getOrDefault(Stats())
+
+        private fun save(ctx: android.content.Context, st: Stats) = runCatching {
+            val f = file(ctx)
+            val o = if (f.exists()) org.json.JSONObject(f.readText()) else org.json.JSONObject()
+            o.put("stats", st.toJson())
+            f.parentFile?.mkdirs(); f.writeText(o.toString())
+        }
+
+        /** 擲 d20：等級越高加成越多 */
+        fun roll(st: Stats): Dice {
+            val raw = (1..20).random()
+            val bonus = st.level / 2
+            val v = raw + bonus
+            val r = when {
+                raw == 20 -> "大成功"
+                raw == 1 -> "大失敗"
+                v >= 15 -> "成功"
+                v >= 9 -> "勉強成功（有代價）"
+                else -> "失敗"
+            }
+            return Dice(v, "擲骰 $raw" + (if (bonus > 0) "+$bonus" else "") + " → $r")
+        }
+
+        /** 讓 AI 讀這回合劇情，算出數值變化並套用 */
+        fun settle(ctx: android.content.Context, st: Stats, player: String, story: String): Stats {
+            st.levelUpMsg = null
+            val b = Assistant.brain ?: return st
+            val js = runCatching {
+                b.oneShot("你是 RPG 遊戲的記帳員。根據這回合劇情判斷玩家的數值變化，只輸出一行 JSON，不要其他文字：" +
+                    "{\"生命\":整數變化,\"金錢\":整數變化,\"經驗\":整數變化,\"獲得\":[\"物品\"],\"失去\":[\"物品\"]}。" +
+                    "沒有變化就填 0 或 []。受傷一般 -1 到 -8，重傷 -10 以上；休息或喝藥水可以加生命；打倒敵人經驗 +10 到 +40；解開謎題或完成任務 +30 到 +80。" +
+                    "只算劇情裡真的發生的事，物品用簡短名稱。",
+                    "目前背包：${st.bag.joinToString("、").ifEmpty { "空" }}\n玩家行動：$player\n這回合劇情：$story")
+            }.getOrNull() ?: return st
+            val o = runCatching { org.json.JSONObject(js.substring(js.indexOf('{'), js.lastIndexOf('}') + 1)) }.getOrNull() ?: return st
+            st.hp = (st.hp + o.optInt("生命", 0).coerceIn(-50, 50)).coerceIn(0, st.maxHp)
+            st.gold = (st.gold + o.optInt("金錢", 0).coerceIn(-9999, 9999)).coerceAtLeast(0)
+            st.exp += o.optInt("經驗", 0).coerceIn(0, 200)
+            o.optJSONArray("獲得")?.let { a -> for (i in 0 until a.length()) a.optString(i).trim().takeIf { it.isNotEmpty() && it !in st.bag }?.let { st.bag.add(it.take(12)) } }
+            o.optJSONArray("失去")?.let { a -> for (i in 0 until a.length()) { val n = a.optString(i).trim(); st.bag.removeAll { it == n || it.contains(n) || n.contains(it) } } }
+            while (st.exp >= st.need()) {
+                st.exp -= st.need(); st.level++; st.maxHp += 5; st.hp = st.maxHp
+                st.levelUpMsg = "🎉 升級了！現在 Lv${st.level}，生命上限 +5 並回滿"
+            }
+            save(ctx, st)
+            return st
+        }
     }
 }
