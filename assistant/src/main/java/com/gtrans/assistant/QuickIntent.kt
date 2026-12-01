@@ -92,25 +92,23 @@ object QuickIntent {
         svc.tapNode(friend)
         SystemClock.sleep(1800)
         step(svc, "找語音通話按鈕")
-        // 好友個人頁面的「語音通話」，或聊天室右上角的電話圖示；絕不碰「視訊」
-        val voice = Regex("^(語音通話|免費通話|Voice call|通話)$", RegexOption.IGNORE_CASE)
-        val notVideo = Regex("^(?!.*(視訊|Video)).*(通話|Call)", RegexOption.IGNORE_CASE)
-        if (svc.findNode(voice, self = true) == null) {
-            svc.findNode(notVideo, self = true)?.let { svc.tapNode(it); SystemClock.sleep(1200) }
-        }
-        if (svc.findNode(voice, self = true) == null) return fail(svc)
+        // 好友個人頁面直接有「語音通話」；聊天室要先按右上角電話圖示，再從選單選「語音通話」。絕不碰「視訊」
+        val voice = Regex("^(語音通話|免費通話|Voice call)$", RegexOption.IGNORE_CASE)
+        val phoneIcon = Regex("^(?!.*(視訊|Video|紀錄|記錄|History)).*(通話|Call)", RegexOption.IGNORE_CASE)
+        if (svc.findNode(voice, self = true) == null && svc.findNode(phoneIcon) == null) return fail(svc)
         if (!svc.confirm("要用 LINE 打給 $name 嗎？")) return "📞 好，沒有打"
         SystemClock.sleep(600)
-        // 確認視窗關掉後重新找，點「語音通話」那幾個字本身的位置
-        val btn = svc.findNode(voice, self = true) ?: return fail(svc)
-        svc.tapNode(btn)
-        SystemClock.sleep(1500)
-        // 有些版本會再跳「語音通話／視訊通話」選單
-        svc.findNode(Regex("^(語音通話|Voice call)$", RegexOption.IGNORE_CASE), self = true)?.let {
-            if (!Regex("通話中|撥號中|呼叫中|Calling", RegexOption.IGNORE_CASE).containsMatchIn(svc.readScreen().text)) {
-                svc.tapNode(it); SystemClock.sleep(1200)
-            }
+        var btn = svc.findNode(voice, self = true)
+        if (btn == null) {
+            step(svc, "打開通話選單")
+            val icon = svc.findNode(phoneIcon) ?: return fail(svc)
+            svc.tapNode(icon)
+            SystemClock.sleep(1300)
+            step(svc, "選語音通話")
+            btn = svc.findNode(voice, self = true) ?: return fail(svc)
         }
+        svc.tapNode(btn)
+        SystemClock.sleep(2000)
         val screen = svc.readScreen().text
         return if (Regex("通話中|撥號中|正在撥打|呼叫中|結束|Calling|End", RegexOption.IGNORE_CASE).containsMatchIn(screen))
             "✅ 已用 LINE 打給$name" else "📞 已按下 LINE 通話，請看一下有沒有接通"
