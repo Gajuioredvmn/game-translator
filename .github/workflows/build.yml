@@ -4,9 +4,13 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - run: |
-          t(){ echo "== $1"; curl -s "https://huggingface.co/api/models/$1/tree/main${2:+/$2}" | python3 -c "import json,sys;[print(f['path'],f.get('size')) for f in json.load(sys.stdin) if isinstance(f,dict)]"; }
-          t MediaTek-Research/Breeze-ASR-25-onnx-250806; t a2d8a4v/Breeze-ASR-25-ONNX; t BricksDisplay/BreezyVoice-GGUF; t lsheep/Breeze-ASR-25-ggml
-          curl -sL https://huggingface.co/MediaTek-Research/Breeze-ASR-25-onnx-250806/raw/main/README.md | head -60
-          curl -sL https://huggingface.co/BricksDisplay/BreezyVoice-GGUF/raw/main/README.md | head -60
-          curl -sL https://huggingface.co/MediaTek-Research/Breeze-ASR-26/raw/main/README.md | head -40
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=$(gh api repos/mybigday/codec.cpp/releases --jq '.[0].tag_name'); echo "TAG=$TAG"
+          gh api repos/mybigday/codec.cpp/releases/tags/$TAG --jq '.assets[] | .name + " " + (.size|tostring) + " " + .browser_download_url' | grep -i android
+          U=$(gh api repos/mybigday/codec.cpp/releases/tags/$TAG --jq '.assets[].browser_download_url' | grep -i android | head -1)
+          curl -sL "$U" -o a.pkg; file a.pkg; mkdir x; (tar xf a.pkg -C x 2>/dev/null || unzip -q a.pkg -d x); find x -type f -o -type l | xargs ls -la | head -40
+          readelf -d $(find x -name tts-server -type f | head -1) | grep -E "NEEDED|RUNPATH|RPATH"
+          for f in $(find x -name "*.so*" -type f); do echo "-- $f"; readelf -d $f | grep -E "NEEDED|SONAME"; done | head -60
+          curl -sL https://huggingface.co/BricksDisplay/BreezyVoice-GGUF/raw/main/README.md | sed -n 60,140p
