@@ -33,13 +33,21 @@ import java.util.concurrent.ConcurrentHashMap
  * - Kokoro AI 語音（取代手機內建的唸稿聲音）
  */
 object SherpaPacks {
-    enum class Pack(val id: String, val label: String, val url: String, val size: String) {
+    /** url 是 .tar.bz2 壓縮包；files 不是空的就是「直接下載這幾個檔案」 */
+    enum class Pack(val id: String, val label: String, val url: String, val size: String, val files: List<String> = emptyList(), val tts: Boolean = false) {
         WHISPER_TURBO("whisper_turbo", "Whisper Turbo 語音辨識（最準，稍慢）",
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-turbo.tar.bz2", "約 560 MB"),
         WHISPER_SMALL("whisper_small", "Whisper Small 語音辨識（較快，沒那麼準）",
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-small.tar.bz2", "約 640 MB"),
-        KOKORO("kokoro11", "Kokoro AI 語音（自然的中英文說話聲，100 種聲音）",
-            "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2", "約 150 MB"),
+        BREEZE_ASR("breeze_asr25", "Breeze ASR 25 語音辨識（聯發科，台灣口音、中英夾雜最準，輸出繁體；比較慢）", "", "約 1.8 GB",
+            listOf("https://huggingface.co/MediaTek-Research/Breeze-ASR-25-onnx-250806/resolve/main/breeze-asr-25-half-encoder.int8.onnx",
+                "https://huggingface.co/MediaTek-Research/Breeze-ASR-25-onnx-250806/resolve/main/breeze-asr-25-half-decoder.int8.onnx",
+                "https://huggingface.co/MediaTek-Research/Breeze-ASR-25-onnx-250806/resolve/main/breeze-asr-25-half-tokens.txt")),
+        KOKORO("kokoro11", "Kokoro AI 語音（自然的中英文說話聲，100 種聲音，大陸腔）",
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2", "約 150 MB", tts = true),
+        BREEZY("breezyvoice", "BreezyVoice AI 語音（聯發科，台灣腔）", "", "約 680 MB",
+            listOf("https://huggingface.co/BricksDisplay/BreezyVoice-GGUF/resolve/main/breezyvoice-lm-q8_0.gguf",
+                "https://huggingface.co/BricksDisplay/BreezyVoice-GGUF/resolve/main/breezyvoice-codec-q8_0.gguf"), tts = true),
     }
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences("assistant", Context.MODE_PRIVATE)
@@ -50,6 +58,18 @@ object SherpaPacks {
 
     fun start(ctx: Context, p: Pack) {
         val app = ctx.applicationContext
+        if (p.files.isNotEmpty()) {
+            val d = dir(app, p).also { it.deleteRecursively(); it.mkdirs() }
+            val dm = app.getSystemService(DownloadManager::class.java)!!
+            val ids = p.files.map { url ->
+                dm.enqueue(DownloadManager.Request(Uri.parse(url))
+                    .setTitle("離線助理：${p.label.substringBefore('（')}")
+                    .setDestinationUri(Uri.fromFile(File(d, url.substringAfterLast('/'))))
+                    .setAllowedOverMetered(true))
+            }
+            sp(app).edit().putString("sherpa_dls_${p.id}", ids.joinToString(",")).apply()
+            return
+        }
         val dest = File(app.getExternalFilesDir(null), "sherpa_${p.id}.tar.bz2").also { it.delete() }
         val dm = app.getSystemService(DownloadManager::class.java)!!
         val id = dm.enqueue(DownloadManager.Request(Uri.parse(p.url))
@@ -63,6 +83,7 @@ object SherpaPacks {
     fun poll(ctx: Context, p: Pack): String? {
         val app = ctx.applicationContext
         unpacking[p]?.let { return it }
+        if (p.files.isNotEmpty()) return pollFiles(app, p)
         val id = sp(app).getLong("sherpa_dl_${p.id}", -1L)
         if (id < 0) return null
         val dm = app.getSystemService(DownloadManager::class.java)!!
@@ -84,6 +105,34 @@ object SherpaPacks {
                 else -> if (total > 0) "下載中 %d / %d MB（%d%%）".format(done shr 20, total shr 20, done * 100 / total) else "準備下載…"
             }
         }
+    }
+
+    /** 好幾個檔案一起下載：全部完成才算好 */
+    private fun pollFiles(app: Context, p: Pack): String? {
+        val ids = sp(app).getString("sherpa_dls_${p.id}", null)?.split(',')?.mapNotNull { it.toLongOrNull() } ?: return null
+        val dm = app.getSystemService(DownloadManager::class.java)!!
+        var done = 0L; var total = 0L; var finished = 0; var failed = false
+        dm.query(DownloadManager.Query().setFilterById(*ids.toLongArray())).use { c ->
+            while (c.moveToNext()) {
+                done += c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                total += maxOf(0L, c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)))
+                when (c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))) {
+                    DownloadManager.STATUS_SUCCESSFUL -> finished++
+                    DownloadManager.STATUS_FAILED -> failed = true
+                }
+            }
+        }
+        if (failed) {
+            ids.forEach { dm.remove(it) }
+            sp(app).edit().remove("sherpa_dls_${p.id}").apply()
+            return "下載失敗，請檢查網路後重試"
+        }
+        if (finished == ids.size) {
+            sp(app).edit().remove("sherpa_dls_${p.id}").apply()
+            File(dir(app, p), ".ready").writeText("ok")
+            return null
+        }
+        return if (total > 0) "下載中 %d / %d MB（%d%%）".format(done shr 20, total shr 20, done * 100 / total) else "準備下載…"
     }
 
     private fun unpack(ctx: Context, p: Pack) {
@@ -116,8 +165,11 @@ object SherpaPacks {
     fun delete(ctx: Context, p: Pack) {
         val id = sp(ctx).getLong("sherpa_dl_${p.id}", -1L)
         if (id >= 0) ctx.getSystemService(DownloadManager::class.java)?.remove(id)
-        sp(ctx).edit().remove("sherpa_dl_${p.id}").apply()
-        if (p == Pack.KOKORO) Kokoro.release() else Ear.release()
+        sp(ctx).getString("sherpa_dls_${p.id}", null)?.split(',')?.mapNotNull { it.toLongOrNull() }?.forEach {
+            ctx.getSystemService(DownloadManager::class.java)?.remove(it)
+        }
+        sp(ctx).edit().remove("sherpa_dl_${p.id}").remove("sherpa_dls_${p.id}").apply()
+        when (p) { Pack.KOKORO -> Kokoro.release(); Pack.BREEZY -> Unit; else -> Ear.release() }
         dir(ctx, p).deleteRecursively()
     }
 
@@ -159,7 +211,11 @@ object VoicePrefs {
     fun asr(ctx: Context): String = sp(ctx).getString("asr_engine", "google") ?: "google"
     fun setAsr(ctx: Context, v: String) = sp(ctx).edit().putString("asr_engine", v).apply()
     fun kokoro(ctx: Context): Boolean = sp(ctx).getBoolean("tts_kokoro", false)
-    fun setKokoro(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("tts_kokoro", v).apply()
+    fun setKokoro(ctx: Context, v: Boolean) { sp(ctx).edit().putBoolean("tts_kokoro", v).apply(); if (v) sp(ctx).edit().putBoolean("tts_breezy", false).apply() }
+    fun breezy(ctx: Context): Boolean = sp(ctx).getBoolean("tts_breezy", false)
+    fun setBreezy(ctx: Context, v: Boolean) { sp(ctx).edit().putBoolean("tts_breezy", v).apply(); if (v) sp(ctx).edit().putBoolean("tts_kokoro", false).apply() }
+    fun breezyVoice(ctx: Context): String = sp(ctx).getString("breezy_voice", "") ?: ""
+    fun setBreezyVoice(ctx: Context, v: String) = sp(ctx).edit().putString("breezy_voice", v).apply()
     /** Kokoro 的聲音編號：3–57 中文女聲，58–102 中文男聲 */
     fun voice(ctx: Context): Int = sp(ctx).getInt("tts_voice", 3)
     fun setVoice(ctx: Context, v: Int) = sp(ctx).edit().putInt("tts_voice", v.coerceIn(3, 102)).apply()
@@ -174,7 +230,7 @@ object Ear {
 
     /** 目前選的 Whisper 模型（有下載才算） */
     fun pack(ctx: Context): SherpaPacks.Pack? = SherpaPacks.Pack.entries
-        .firstOrNull { it.id == VoicePrefs.asr(ctx) && it != SherpaPacks.Pack.KOKORO && SherpaPacks.isReady(ctx, it) }
+        .firstOrNull { it.id == VoicePrefs.asr(ctx) && !it.tts && SherpaPacks.isReady(ctx, it) }
 
     fun enabled(ctx: Context) = pack(ctx) != null
 
@@ -198,8 +254,8 @@ object Ear {
         if (recognizer == null || recognizerPack != p) {
             runCatching { recognizer?.release() }
             val d = SherpaPacks.dir(ctx, p)
-            val enc = SherpaPacks.find(d) { it.contains("encoder") && it.endsWith(".onnx") } ?: throw IllegalStateException("Whisper 模型檔不完整，請刪掉重新下載")
-            val dec = SherpaPacks.find(d) { it.contains("decoder") && it.endsWith(".onnx") } ?: throw IllegalStateException("Whisper 模型檔不完整，請刪掉重新下載")
+            val enc = SherpaPacks.find(d) { it.contains("encoder") && it.endsWith(".int8.onnx") } ?: SherpaPacks.find(d) { it.contains("encoder") && it.endsWith(".onnx") } ?: throw IllegalStateException("Whisper 模型檔不完整，請刪掉重新下載")
+            val dec = SherpaPacks.find(d) { it.contains("decoder") && it.endsWith(".int8.onnx") } ?: SherpaPacks.find(d) { it.contains("decoder") && it.endsWith(".onnx") } ?: throw IllegalStateException("Whisper 模型檔不完整，請刪掉重新下載")
             val tok = SherpaPacks.find(d) { it.endsWith("tokens.txt") } ?: throw IllegalStateException("Whisper 模型檔不完整，請刪掉重新下載")
             recognizer = OfflineRecognizer(null, OfflineRecognizerConfig(
                 featConfig = FeatureConfig(sampleRate = RATE, featureDim = 80),
@@ -370,4 +426,114 @@ object Kokoro {
     }
 
     fun release() = synchronized(lock) { runCatching { tts?.release() }; tts = null }
+}
+
+
+/** 播一段 PCM（16-bit 單聲道）；playGen 變了就中途停 */
+object PcmPlayer {
+    @Volatile var track: AudioTrack? = null
+
+    fun play(pcm: ShortArray, rate: Int, isCurrent: () -> Boolean) {
+        if (pcm.isEmpty() || !isCurrent()) return
+        val tr = AudioTrack.Builder()
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .setBufferSizeInBytes(pcm.size * 2)
+            .build()
+        track = tr
+        try {
+            tr.write(pcm, 0, pcm.size)
+            if (!isCurrent()) return
+            tr.play()
+            val end = System.currentTimeMillis() + pcm.size * 1000L / rate + 150
+            while (System.currentTimeMillis() < end && isCurrent()) Thread.sleep(40)
+        } finally {
+            runCatching { tr.stop() }; runCatching { tr.release() }
+            if (track === tr) track = null
+        }
+    }
+
+    fun stop() { runCatching { track?.pause(); track?.flush() } }
+}
+
+// ======================= BreezyVoice 台灣腔 AI 語音 =======================
+
+/**
+ * 聯發科 BreezyVoice（台灣腔中文）。引擎是開源的 codec.cpp（打包在 App 裡），
+ * 每次唸話啟動一次 tts-cli 把整段文字轉成聲音。
+ */
+object Breezy {
+    private const val TAG = "Breezy"
+    private const val EXE = "libtts_cli.so"
+
+    fun enabled(ctx: Context) = VoicePrefs.breezy(ctx) && SherpaPacks.isReady(ctx, SherpaPacks.Pack.BREEZY) && exe(ctx).exists()
+    private fun exe(ctx: Context) = File(ctx.applicationInfo.nativeLibraryDir, EXE)
+    private fun lm(ctx: Context) = SherpaPacks.find(SherpaPacks.dir(ctx, SherpaPacks.Pack.BREEZY)) { it.startsWith("breezyvoice-lm") }
+    private fun codec(ctx: Context) = SherpaPacks.find(SherpaPacks.dir(ctx, SherpaPacks.Pack.BREEZY)) { it.startsWith("breezyvoice-codec") }
+
+    private fun run(ctx: Context, args: List<String>, timeoutSec: Long): Pair<Int, String> {
+        val pb = ProcessBuilder(listOf(exe(ctx).absolutePath) + args).redirectErrorStream(true)
+        pb.environment()["LD_LIBRARY_PATH"] = ctx.applicationInfo.nativeLibraryDir
+        val p = pb.start()
+        val out = StringBuilder()
+        val reader = Thread { runCatching { p.inputStream.bufferedReader().forEachLine { out.append(it).append('\n') } } }.apply { isDaemon = true; start() }
+        if (!p.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)) { p.destroyForcibly(); return -1 to "逾時" }
+        reader.join(500)
+        return p.exitValue() to out.toString()
+    }
+
+    /** 內建的聲音名稱（第一次問引擎，之後記住） */
+    fun voices(ctx: Context): List<String> {
+        val sp = ctx.getSharedPreferences("assistant", Context.MODE_PRIVATE)
+        sp.getString("breezy_voices", null)?.let { if (it.isNotEmpty()) return it.split('|') }
+        val c = codec(ctx) ?: return emptyList()
+        val (code, out) = runCatching { run(ctx, listOf("voices", "--model", c.absolutePath), 60) }.getOrElse { -1 to "" }
+        if (code != 0) { Log.w(TAG, "voices: $out"); return emptyList() }
+        val list = out.lines().map { it.trim().removePrefix("*").trim().substringBefore(' ').substringBefore('\t') }
+            .filter { it.isNotEmpty() && !it.contains(':') && !it.contains('/') && !it.startsWith("[") && it.length < 40 }
+            .distinct()
+        sp.edit().putString("breezy_voices", list.joinToString("|")).apply()
+        return list
+    }
+
+    @Volatile var lastError = ""
+
+    /** 唸一段（背景執行緒）；回傳 false = 唸不出來 */
+    fun speakBlocking(ctx: Context, text: String, isCurrent: () -> Boolean): Boolean {
+        val l = lm(ctx) ?: return false
+        val c = codec(ctx) ?: return false
+        val wav = File(ctx.cacheDir, "breezy_${System.nanoTime()}.wav")
+        val args = mutableListOf("synthesize", "--model", c.absolutePath, "--backbone", l.absolutePath,
+            "--text", text.take(1500), "--output", wav.absolutePath, "--n-threads", "6", "--segment-bytes", "240", "--seed", "-1")
+        VoicePrefs.breezyVoice(ctx).takeIf { it.isNotEmpty() }?.let { args += listOf("--voice", it) }
+        val (code, out) = runCatching { run(ctx, args, 180) }.getOrElse { -1 to (it.message ?: "") }
+        if (code != 0 || !wav.exists()) { lastError = out.takeLast(300); Log.w(TAG, "synth failed: $out"); wav.delete(); return false }
+        if (!isCurrent()) { wav.delete(); return true }
+        val (pcm, rate) = readWav(wav)
+        wav.delete()
+        PcmPlayer.play(pcm, rate, isCurrent)
+        return true
+    }
+
+    /** 讀 16-bit PCM 或 32-bit float 的 WAV */
+    private fun readWav(f: File): Pair<ShortArray, Int> {
+        val b = f.readBytes()
+        val bb = java.nio.ByteBuffer.wrap(b).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        var pos = 12; var rate = 24000; var bits = 16; var fmt = 1
+        while (pos + 8 <= b.size) {
+            val id = String(b, pos, 4, Charsets.US_ASCII); val size = bb.getInt(pos + 4)
+            if (id == "fmt ") { fmt = bb.getShort(pos + 8).toInt(); rate = bb.getInt(pos + 12); bits = bb.getShort(pos + 22).toInt() }
+            if (id == "data") {
+                val start = pos + 8; val end = minOf(b.size, start + size)
+                return if (bits == 32 && fmt == 3) {
+                    ShortArray((end - start) / 4) { (bb.getFloat(start + it * 4) * 32767f).toInt().coerceIn(-32768, 32767).toShort() } to rate
+                } else ShortArray((end - start) / 2) { bb.getShort(start + it * 2) } to rate
+            }
+            pos += 8 + size + (size and 1)
+        }
+        return ShortArray(0) to rate
+    }
 }

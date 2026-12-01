@@ -82,6 +82,7 @@ class Speaker(ctx: Context) {
     private val appCtx = ctx.applicationContext
     /** Kokoro AI 語音一句一句依序產生、播放 */
     private val kokoroExec = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val breezyBuf = StringBuilder()
     private var ready = false
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private var pendingCount = 0
@@ -125,7 +126,27 @@ class Speaker(ctx: Context) {
     fun enqueue(text: String, last: Boolean = false, onDone: (() -> Unit)? = null) = main.post {
         if (last) { finalQueued = true; finalCb = onDone }
         val c = clean(text)
-        if (c.isNotEmpty() && Kokoro.enabled(appCtx)) {
+        if (Breezy.enabled(appCtx)) {
+            // 台灣腔語音：一次唸整段（每次都要啟動引擎，分句唸會很慢）
+            if (c.isNotEmpty()) breezyBuf.append(c).append(' ')
+            if (last && breezyBuf.isNotBlank()) {
+                val all = breezyBuf.toString().trim(); breezyBuf.setLength(0)
+                pendingCount++
+                val g = gen
+                val kg = Kokoro.playGen
+                kokoroExec.execute {
+                    val ok = Breezy.speakBlocking(appCtx, all) { kg == Kokoro.playGen }
+                    main.post {
+                        if (g != gen) return@post
+                        if (!ok && ready) {
+                            if (!langSet) { tts.language = Locale.TAIWAN; langSet = true }
+                            if (tts.speak(all, TextToSpeech.QUEUE_ADD, null, "g$gen-${System.nanoTime()}") == TextToSpeech.SUCCESS) return@post
+                        }
+                        pendingCount--; check()
+                    }
+                }
+            }
+        } else if (c.isNotEmpty() && Kokoro.enabled(appCtx)) {
             pendingCount++
             val g = gen
             val kg = Kokoro.playGen
@@ -165,6 +186,8 @@ class Speaker(ctx: Context) {
     private fun stopNow(notify: Boolean = true) {
         runCatching { tts.stop() }
         Kokoro.stopPlayback()
+        PcmPlayer.stop()
+        breezyBuf.setLength(0)
         gen++
         pendingCount = 0
         val cb = finalCb

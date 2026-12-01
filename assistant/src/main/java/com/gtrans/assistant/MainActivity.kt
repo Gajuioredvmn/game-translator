@@ -1219,17 +1219,17 @@ class MainActivity : Activity() {
             val p = SherpaPacks.poll(this, pk)
             when {
                 SherpaPacks.isReady(this, pk) -> {
-                    val inUse = if (pk == SherpaPacks.Pack.KOKORO) VoicePrefs.kokoro(this) else VoicePrefs.asr(this) == pk.id
+                    val inUse = when (pk) { SherpaPacks.Pack.KOKORO -> VoicePrefs.kokoro(this); SherpaPacks.Pack.BREEZY -> VoicePrefs.breezy(this); else -> VoicePrefs.asr(this) == pk.id }
                     tv.text = if (inUse) "✅ 使用中" else "已下載，沒在用"
                     if (!inUse) small("改用這個") {
-                        if (pk == SherpaPacks.Pack.KOKORO) VoicePrefs.setKokoro(this, true) else VoicePrefs.setAsr(this, pk.id)
+                        when (pk) { SherpaPacks.Pack.KOKORO -> VoicePrefs.setKokoro(this, true); SherpaPacks.Pack.BREEZY -> VoicePrefs.setBreezy(this, true); else -> VoicePrefs.setAsr(this, pk.id) }
                         WakeService.instance?.recreateRecognizer(); showSettings()
                     } else small("停用", 0xFF888888.toInt()) {
-                        if (pk == SherpaPacks.Pack.KOKORO) VoicePrefs.setKokoro(this, false) else VoicePrefs.setAsr(this, "google")
+                        when (pk) { SherpaPacks.Pack.KOKORO -> VoicePrefs.setKokoro(this, false); SherpaPacks.Pack.BREEZY -> VoicePrefs.setBreezy(this, false); else -> VoicePrefs.setAsr(this, "google") }
                         WakeService.instance?.recreateRecognizer(); showSettings()
                     }
                     small("刪除", 0xFFD9534F.toInt()) {
-                        if (pk == SherpaPacks.Pack.KOKORO) VoicePrefs.setKokoro(this, false) else if (VoicePrefs.asr(this) == pk.id) VoicePrefs.setAsr(this, "google")
+                        when (pk) { SherpaPacks.Pack.KOKORO -> VoicePrefs.setKokoro(this, false); SherpaPacks.Pack.BREEZY -> VoicePrefs.setBreezy(this, false); else -> if (VoicePrefs.asr(this) == pk.id) VoicePrefs.setAsr(this, "google") }
                         WakeService.instance?.recreateRecognizer()
                         worker.execute { SherpaPacks.delete(this, pk); main.post { showSettings() } }
                     }
@@ -1261,6 +1261,37 @@ class MainActivity : Activity() {
             btn("試聽") { preview() }
             col.addView(row)
             note(col, "共 55 種女聲、45 種男聲，按 ◀ ▶ 換一個聽聽看。")
+        }
+        if (SherpaPacks.isReady(this, SherpaPacks.Pack.BREEZY)) {
+            val cur = VoicePrefs.breezyVoice(this).ifEmpty { "預設" }
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            row.addView(TextView(this).apply { text = "台灣腔聲音：$cur"; textSize = 14f }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            fun btn(t: String, onClick: () -> Unit) = row.addView(TextView(this).apply {
+                text = t; textSize = 15f; setTextColor(ACCENT_DARK); setPadding(dp(12), dp(8), dp(12), dp(8))
+                background = round(0xFFE6F4F1.toInt(), 14); setOnClickListener { onClick() }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
+            fun preview() {
+                val was = VoicePrefs.breezy(this)
+                VoicePrefs.setBreezy(this, true)
+                Toast.makeText(this, "台灣腔語音產生中，第一次要幾秒…", Toast.LENGTH_SHORT).show()
+                speaker.say("你好，我是${Prefs.name(this)}，這是我現在的聲音。") {
+                    if (!was) VoicePrefs.setBreezy(this, false)
+                    if (Breezy.lastError.isNotEmpty() && !Breezy.enabled(this)) Unit
+                }
+            }
+            btn("換聲音") {
+                worker.execute {
+                    val vs = Breezy.voices(this)
+                    main.post {
+                        if (vs.isEmpty()) { Toast.makeText(this, "讀不到聲音清單：${Breezy.lastError.take(80)}", Toast.LENGTH_LONG).show(); return@post }
+                        val i = vs.indexOf(VoicePrefs.breezyVoice(this))
+                        VoicePrefs.setBreezyVoice(this, vs[(i + 1) % vs.size]); showSettings(); preview()
+                    }
+                }
+            }
+            btn("試聽") { preview() }
+            col.addView(row)
+            note(col, "台灣腔語音每次要先產生整段才開始唸，會比 Kokoro 慢幾秒。")
         }
 
         // ---- 聲紋 ----
