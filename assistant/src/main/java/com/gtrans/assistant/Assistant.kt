@@ -134,7 +134,7 @@ object Assistant {
                 onDone(r.map { full ->
                     val (shown, all) = Actions.split(full)
                     val q = all.firstOrNull { it.optString("做") == "查詢" }?.optString("關鍵字")?.trim()?.ifEmpty { null }
-                    val results = all.filter { it.optString("做") != "查詢" }.map { Actions.run(app, it) }
+                    val results = all.filter { it.optString("做") != "查詢" && Actions.allowed(safe, it) }.map { Actions.run(app, it) }
                     val log = ChatLog.load(app)
                     log.add(ChatMsg(true, "🎙️ $safe"))
                     log.add(ChatMsg(false, (shown + results.joinToString("") { "\n$it" }).trim()))

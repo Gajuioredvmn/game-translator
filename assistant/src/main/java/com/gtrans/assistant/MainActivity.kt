@@ -346,7 +346,7 @@ class MainActivity : Activity() {
                 result.onSuccess { full ->
                     val (shown, all) = Actions.split(full)
                     val query = all.firstOrNull { it.optString("做") == "查詢" }?.optString("關鍵字")?.trim()
-                    val actions = all.filter { it.optString("做") != "查詢" }
+                    val actions = all.filter { it.optString("做") != "查詢" && Actions.allowed(text, it) }
                     val results = actions.map { Actions.run(this, it) }
                     if (!query.isNullOrEmpty()) main.post { askWebSearch(query) }
                     reply.text = buildString {

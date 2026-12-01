@@ -13,7 +13,7 @@ object Adventure {
     fun theme(ctx: Context): String? = sp(ctx).getString("adv_theme", null)
     fun active(ctx: Context) = theme(ctx) != null
 
-    private val START = Regex("(開始|玩|來玩|來場|來一場|想玩).{0,4}(文字冒險|冒險遊戲|冒險|文字遊戲|角色扮演|跑團)")
+    private val START = Regex("(開始|玩|來|想|要|帶我|陪我|一起).{0,6}(文字冒險|冒險遊戲|冒險|文字遊戲|角色扮演|跑團)|(wayfarer|hermes).{0,6}(玩|冒險|主持)", RegexOption.IGNORE_CASE)
     private val END = Regex("^(結束|停止|退出|不玩)(了)?.{0,3}(冒險|遊戲)|^(結束遊戲|離開遊戲)")
 
     /** 開始或結束冒險的指令。回傳 null = 不是；否則 first = 要交給 AI 的話（null 表示不用問 AI），second = 要顯示的話 */
@@ -26,7 +26,9 @@ object Adventure {
             return null to "🎲 冒險結束，回到一般助理模式"
         }
         val m = START.find(text) ?: return null
-        val rest = text.substring(m.range.last + 1).replace(Regex("^[，,：:\\s吧啦]+"), "").trim()
+        var rest = text.substring(m.range.last + 1).replace(Regex("^[，,：:\\s吧啦]+"), "").trim()
+        // 「…玩的嗎？」「…吧」這種語助詞不算題材
+        if (rest.replace(Regex("[的嗎吧呢啊啦耶喔哦嘛好了？?！!。，,\\s]"), "").length < 2) rest = ""
         val theme = rest.ifEmpty { "由你決定一個有趣的題材" }
         sp(ctx).edit().putString("adv_theme", theme).apply()
         Assistant.newConversation()
