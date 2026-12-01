@@ -7,14 +7,12 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          echo "## LFM"; curl -s "https://huggingface.co/api/models?search=LFM2.5-8B-A1B&limit=20" | python3 -c "import json,sys;[print(m['id']) for m in json.load(sys.stdin)]"
-          for r in LiquidAI/LFM2.5-8B-A1B-GGUF LiquidAI/LFM2-8B-A1B-GGUF; do echo "== $r"; curl -s "https://huggingface.co/api/models/$r/tree/main" | python3 -c "import json,sys;[print(f['path'],f.get('size')) for f in json.load(sys.stdin) if isinstance(f,dict)]" 2>/dev/null; done
-          echo "## sherpa"; gh api repos/k2-fsa/sherpa-onnx/releases --jq '.[0].tag_name'
-          TAG=$(gh api repos/k2-fsa/sherpa-onnx/releases --jq '.[0].tag_name')
-          gh api repos/k2-fsa/sherpa-onnx/releases/tags/$TAG --jq '.assets[].name' | grep -i android | head
-          gh api repos/k2-fsa/sherpa-onnx/releases/tags/tts-models --jq '.assets[] | .name + " " + (.size|tostring)' | grep -i -E "kokoro|zh|vits-zh|matcha" | head -30
-          gh api repos/k2-fsa/sherpa-onnx/releases/tags/asr-models --jq '.assets[] | .name + " " + (.size|tostring)' | grep -i -E "whisper|silero|moonshine" | head -30
-          AS=$(gh api repos/k2-fsa/sherpa-onnx/releases/tags/$TAG --jq '.assets[].browser_download_url' | grep -E "android\.tar\.bz2$" | head -1); echo "AS=$AS"
-          curl -sL "$AS" -o a.tar.bz2 && tar tjf a.tar.bz2 | grep arm64 | head; mkdir x && tar xjf a.tar.bz2 -C x && strings $(find x -name libonnxruntime.so | grep arm64) | grep -m3 -E "^1\.[0-9]+\.[0-9]+$|ORT_API_VERSION|onnxruntime version"
-          ls -la $(find x -path "*arm64*" -name "*.so")
-          gh api repos/k2-fsa/sherpa-onnx/releases/tags/$TAG --jq '.assets[].name' | grep -i -E "aar|java|kotlin" | head
+          gh api repos/k2-fsa/sherpa-onnx/releases/tags/tts-models --paginate --jq '.assets[] | .name + " " + (.size|tostring)' | grep -i -E "kokoro|kitten" 
+          curl -sL https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-android-static-link-onnxruntime.tar.bz2 -o s.tar.bz2
+          tar tjvf s.tar.bz2 | grep -i arm64
+          git clone -q --depth 1 --branch v2.0.3 https://github.com/k2-fsa/sherpa-onnx sh
+          ls sh/sherpa-onnx/kotlin-api/
+          grep -n "external fun\|class OfflineTts\b\|data class OfflineTtsKokoroModelConfig" -A2 sh/sherpa-onnx/kotlin-api/Tts.kt | head -60
+          grep -n "data class OfflineWhisperModelConfig\|data class OfflineModelConfig" -A25 sh/sherpa-onnx/kotlin-api/OfflineRecognizer.kt | head -60
+          grep -n "loadLibrary" -r sh/sherpa-onnx/kotlin-api/ | head
+          grep -n "data class VadModelConfig\|data class SileroVadModelConfig" -A14 sh/sherpa-onnx/kotlin-api/Vad.kt | head -40
