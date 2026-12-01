@@ -72,7 +72,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Thread { AiModel.cleanupRemoved(applicationContext) }.start()
+        Thread { AiModel.cleanupRemoved(applicationContext); ModelStore.upgradeToFast(applicationContext) }.start()
         reportLastExit()
         speaker = Speaker(this)
         buildUi()
@@ -1512,6 +1512,8 @@ class MainActivity : Activity() {
     }
 
     override fun onResume() {
+        // 背景換快速版：下載好就收尾（改名、刪舊檔）
+        for (m in AiModel.entries) if (m.fast.isNotEmpty()) runCatching { ModelStore.poll(this, m) }
         super.onResume()
         refreshConvButton()
         // 語音對話的狀態（在聽、聽到什麼、出錯）顯示在標題下面

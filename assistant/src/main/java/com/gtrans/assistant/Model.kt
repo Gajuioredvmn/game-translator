@@ -17,6 +17,9 @@ enum class AiModel(
     val isLlm: Boolean = true,
     /** true = GGUF 格式，用 llama.cpp 引擎跑 */
     val gguf: Boolean = false,
+    /** 手機加速版（Q4_0）候選：(檔名, 網址)，依序試，找不到就用原本的檔 */
+    val fast: List<Pair<String, String>> = emptyList(),
+    val fastMinBytes: Long = 0L,
 ) {
     G12B(
         id = "g12b",
@@ -68,6 +71,11 @@ enum class AiModel(
         minBytes = 5_000_000_000L,
         sizeText = "約 5.2 GB",
         gguf = true,
+        fast = listOf(
+            "LFM2.5-8B-A1B-Q4_0.gguf" to "https://huggingface.co/LiquidAI/LFM2.5-8B-A1B-GGUF/resolve/main/LFM2.5-8B-A1B-Q4_0.gguf",
+            "LiquidAI_LFM2.5-8B-A1B-Q4_0.gguf" to "https://huggingface.co/bartowski/LiquidAI_LFM2.5-8B-A1B-GGUF/resolve/main/LiquidAI_LFM2.5-8B-A1B-Q4_0.gguf",
+        ),
+        fastMinBytes = 4_000_000_000L,
     ),
     LFM25(
         id = "lfm25",
@@ -86,6 +94,11 @@ enum class AiModel(
         sizeText = "約 7.5 GB",
         isLlm = false,
         gguf = true,
+        fast = listOf(
+            "Wayfarer-2-12B-Q4_0.gguf" to "https://huggingface.co/LatitudeGames/Wayfarer-2-12B-GGUF/resolve/main/Wayfarer-2-12B-Q4_0.gguf",
+            "LatitudeGames_Wayfarer-2-12B-Q4_0.gguf" to "https://huggingface.co/bartowski/LatitudeGames_Wayfarer-2-12B-GGUF/resolve/main/LatitudeGames_Wayfarer-2-12B-Q4_0.gguf",
+        ),
+        fastMinBytes = 6_500_000_000L,
     ),
     MUSE(
         id = "muse12b",
@@ -96,6 +109,11 @@ enum class AiModel(
         sizeText = "約 7.5 GB",
         isLlm = false,
         gguf = true,
+        fast = listOf(
+            "Muse-12B-Q4_0.gguf" to "https://huggingface.co/LatitudeGames/Muse-12B-GGUF/resolve/main/Muse-12B-Q4_0.gguf",
+            "LatitudeGames_Muse-12B-Q4_0.gguf" to "https://huggingface.co/bartowski/LatitudeGames_Muse-12B-GGUF/resolve/main/LatitudeGames_Muse-12B-Q4_0.gguf",
+        ),
+        fastMinBytes = 6_500_000_000L,
     ),
     RMBG(
         id = "rmbg14",
@@ -116,8 +134,14 @@ enum class AiModel(
         isLlm = false,
     );
 
-    fun file(ctx: Context): File = File(dir(ctx), fileName)
+    /** 有下載好的快速版就用快速版，不然用原本的檔 */
+    fun file(ctx: Context): File {
+        for ((n, _) in fast) File(dir(ctx), n).let { if (it.exists() && it.length() >= fastMinBytes) return it }
+        return File(dir(ctx), fileName)
+    }
+    fun baseFile(ctx: Context): File = File(dir(ctx), fileName)
     fun partFile(ctx: Context): File = File(dir(ctx), "$fileName.part")
+    fun isFast(ctx: Context): Boolean = file(ctx).name != fileName
 
     companion object {
         fun byId(id: String?): AiModel = entries.firstOrNull { it.id == id && it.isLlm } ?: G12B
@@ -217,20 +241,47 @@ object Prefs {
 object ModelStore {
     data class Progress(val running: Boolean, val failed: Boolean, val done: Long, val total: Long)
 
-    fun isReady(ctx: Context, m: AiModel): Boolean = m.file(ctx).let { it.exists() && it.length() >= m.minBytes }
+    fun isReady(ctx: Context, m: AiModel): Boolean =
+        m.isFast(ctx) || m.file(ctx).let { it.exists() && it.length() >= m.minBytes }
 
-    fun start(ctx: Context, m: AiModel) {
+    private fun sp(ctx: Context) = ctx.getSharedPreferences("model_fast", Context.MODE_PRIVATE)
+    /** 目前在試第幾個候選（0..fast.size-1 是快速版，fast.size 是原本的檔） */
+    private fun cand(ctx: Context, m: AiModel) = sp(ctx).getInt("cand_${m.id}", m.fast.size)
+    private fun setCand(ctx: Context, m: AiModel, i: Int) = sp(ctx).edit().putInt("cand_${m.id}", i).apply()
+    private fun target(m: AiModel, i: Int): Pair<String, String> = if (i < m.fast.size) m.fast[i] else m.fileName to m.url
+
+    /** 已經有舊版的：在背景自動換成快速版（每個模型只試一次；找不到就留著舊的） */
+    fun upgradeToFast(ctx: Context) {
+        for (m in AiModel.entries) {
+            if (m.fast.isEmpty() || m.isFast(ctx)) continue
+            if (sp(ctx).getBoolean("tried_${m.id}", false)) continue
+            if (Prefs.downloadId(ctx, m) != -1L) continue
+            val base = m.baseFile(ctx)
+            if (!(base.exists() && base.length() >= m.minBytes)) continue
+            sp(ctx).edit().putBoolean("tried_${m.id}", true).apply()
+            enqueue(ctx, m, 0)
+        }
+    }
+
+    private fun enqueue(ctx: Context, m: AiModel, i: Int) {
         val dm = ctx.getSystemService(DownloadManager::class.java)!!
-        val old = Prefs.downloadId(ctx, m)
-        if (old != -1L) dm.remove(old)
+        setCand(ctx, m, i)
         m.partFile(ctx).delete()
-        val req = DownloadManager.Request(Uri.parse(m.url))
-            .setTitle("離線助理模型：${m.label.substringBefore('（')}")
+        val (_, url) = target(m, i)
+        val req = DownloadManager.Request(Uri.parse(url))
+            .setTitle("離線助理模型：${m.label.substringBefore('（')}" + if (i < m.fast.size) "（快速版）" else "")
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             .setDestinationUri(Uri.fromFile(m.partFile(ctx)))
             .setAllowedOverMetered(true)
             .setAllowedOverRoaming(true)
         Prefs.setDownloadId(ctx, m, dm.enqueue(req))
+    }
+
+    fun start(ctx: Context, m: AiModel) {
+        val dm = ctx.getSystemService(DownloadManager::class.java)!!
+        val old = Prefs.downloadId(ctx, m)
+        if (old != -1L) dm.remove(old)
+        enqueue(ctx, m, 0) // 有快速版先試快速版
         Prefs.setLoadError(ctx, m, null)
     }
 
@@ -239,7 +290,8 @@ object ModelStore {
         val id = Prefs.downloadId(ctx, m)
         if (id != -1L) dm.remove(id)
         Prefs.setDownloadId(ctx, m, -1L)
-        m.file(ctx).delete()
+        m.baseFile(ctx).delete()
+        for ((n, _) in m.fast) File(AiModel.dir(ctx), n).delete()
         m.partFile(ctx).delete()
         Prefs.setLoadError(ctx, m, null)
     }
@@ -259,17 +311,31 @@ object ModelStore {
             val t = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
             return when (status) {
                 DownloadManager.STATUS_SUCCESSFUL -> {
+                    val i = cand(ctx, m)
                     val part = m.partFile(ctx)
-                    val dst = m.file(ctx)
+                    val dst = File(AiModel.dir(ctx), target(m, i).first)
                     dst.delete()
                     if (!part.renameTo(dst)) part.copyTo(dst, overwrite = true).also { part.delete() }
                     Prefs.setDownloadId(ctx, m, -1L)
+                    setCand(ctx, m, m.fast.size)
+                    // 快速版好了：舊檔刪掉騰空間
+                    if (i < m.fast.size && dst.length() >= m.fastMinBytes) m.baseFile(ctx).delete()
                     null
                 }
                 DownloadManager.STATUS_FAILED -> {
                     Prefs.setDownloadId(ctx, m, -1L)
                     dm.remove(id)
-                    Progress(running = false, failed = true, done = 0, total = 0)
+                    val i = cand(ctx, m)
+                    val baseOk = m.baseFile(ctx).let { it.exists() && it.length() >= m.minBytes }
+                    when {
+                        // 這個快速版網址沒有：換下一個候選
+                        i + 1 < m.fast.size -> { enqueue(ctx, m, i + 1); Progress(running = true, failed = false, done = 0, total = 0) }
+                        // 快速版都沒有，舊檔還在：就繼續用舊檔
+                        i < m.fast.size && baseOk -> { setCand(ctx, m, m.fast.size); null }
+                        // 快速版都沒有，也沒有舊檔：下載原本的版本
+                        i < m.fast.size -> { enqueue(ctx, m, m.fast.size); Progress(running = true, failed = false, done = 0, total = 0) }
+                        else -> { setCand(ctx, m, m.fast.size); Progress(running = false, failed = true, done = 0, total = 0) }
+                    }
                 }
                 else -> Progress(running = true, failed = false, done = d, total = t)
             }
