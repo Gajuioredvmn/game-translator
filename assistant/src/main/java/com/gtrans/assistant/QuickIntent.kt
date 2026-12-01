@@ -60,6 +60,9 @@ object QuickIntent {
         return "📞 幫你用 LINE 打給$name…"
     }
 
+    /** LINE 下面的「主頁」分頁（無障礙名稱可能是「主頁分頁」「主頁 分頁」「Home tab」） */
+    private val HOME_TAB = Regex("^(主頁|首頁|Home)\\s*(分頁|標籤|頁籤|tab)?$", RegexOption.IGNORE_CASE)
+
     @Volatile private var failStep = ""
     @Volatile private var failScreen = ""
 
@@ -88,14 +91,14 @@ object QuickIntent {
         step(svc, "到主頁")
         // 還不在有「主頁」分頁的畫面就按返回，最多 4 次
         repeat(4) {
-            if (svc.findNode(Regex("^(主頁|首頁|Home)$")) != null) return@repeat
+            if (svc.findNode(HOME_TAB) != null) return@repeat
             svc.back(); SystemClock.sleep(900)
             if (svc.currentPackage()?.contains("line", true) != true) {
                 main.post { launch?.let { ctx.startActivity(it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }
                 SystemClock.sleep(2000)
             }
         }
-        svc.findNode(Regex("^(主頁|首頁|Home)$"))?.let { svc.tapNode(it); SystemClock.sleep(1200) } ?: return fail(svc)
+        svc.findNode(HOME_TAB)?.let { svc.tapNode(it); SystemClock.sleep(1200) } ?: return fail(svc)
         step(svc, "搜尋 $name")
         val search = svc.findNode(Regex("^(搜尋|Search)|搜尋$|搜尋好友"))
         if (search != null) { svc.tapNode(search); SystemClock.sleep(1000) }
