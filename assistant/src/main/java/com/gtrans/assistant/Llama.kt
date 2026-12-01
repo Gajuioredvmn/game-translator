@@ -123,12 +123,12 @@ class Llama private constructor(private var handle: Long, private val style: Str
     }
 
     companion object {
-        fun load(path: String, style: String? = null): Llama {
+        fun load(path: String, style: String? = null, maxCtx: Int = 8192): Llama {
             // Snapdragon 8 Elite：6 顆效能核心給 AI 用
             val threads = (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 6)
             // 記憶體（RAM）不夠建立對話時，改用比較短的對話記憶再試
             var err = ""
-            for (ctxLen in intArrayOf(8192, 4096, 2048)) {
+            for (ctxLen in intArrayOf(8192, 4096, 2048).filter { it <= maxCtx }) {
                 val h = LlamaJni.nativeLoad(path, ctxLen, threads)
                 if (h != 0L) return Llama(h, style)
                 err = LlamaJni.nativeLastError()

@@ -68,7 +68,12 @@ object Adventure {
         if (wfModel != m) unloadWayfarer()
         return wf ?: run {
             onStage("🎲 第一次要載入冒險模型（約半分鐘）…")
-            Llama.load(m.file(ctx).absolutePath).also { wf = it; wfModel = m }
+            // 騰出記憶體：關掉 NPU 畫圖引擎、照片工具，和雙模型的 12B（冒險用不到）
+            runCatching { NpuDream.stop() }
+            runCatching { PhotoTools.release() }
+            Assistant.smart?.let { s -> Assistant.smart = null; runCatching { s.close() } }
+            System.gc()
+            Llama.load(m.file(ctx).absolutePath, null, 4096).also { wf = it; wfModel = m }
         }
     }
 

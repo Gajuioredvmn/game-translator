@@ -73,6 +73,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Thread { AiModel.cleanupRemoved(applicationContext) }.start()
+        reportLastExit()
         speaker = Speaker(this)
         buildUi()
         messages.addAll(ChatLog.load(this))
@@ -97,6 +98,26 @@ class MainActivity : Activity() {
     }
 
     // ================= 版面 =================
+
+    /** 上次 App 自己跳掉的原因（記憶體不夠被系統關掉、或程式當掉），寫進對話讓你看得到 */
+    private fun reportLastExit() = runCatching {
+        val am = getSystemService(android.app.ActivityManager::class.java)
+        val info = am.getHistoricalProcessExitReasons(packageName, 0, 1).firstOrNull() ?: return@runCatching
+        val sp = getSharedPreferences("assistant", MODE_PRIVATE)
+        if (info.timestamp <= sp.getLong("last_exit_seen", 0L)) return@runCatching
+        sp.edit().putLong("last_exit_seen", info.timestamp).apply()
+        val why = when (info.reason) {
+            android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "手機記憶體（RAM）不夠，被系統關掉"
+            android.app.ApplicationExitInfo.REASON_CRASH -> "程式出錯當掉"
+            android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "AI 引擎當掉"
+            android.app.ApplicationExitInfo.REASON_ANR -> "太久沒反應被系統關掉"
+            android.app.ApplicationExitInfo.REASON_SIGNALED -> if (info.status == 9) "記憶體不夠，被系統強制關掉" else "被系統關掉（訊號 ${info.status}）"
+            else -> null
+        } ?: return@runCatching
+        val pss = if (info.pss > 0) "，當時用了約 ${info.pss / 1024 / 1024} GB" else ""
+        val msg = ChatMsg(false, "⚠️ 上次 App 跳出去的原因：$why$pss。${info.description?.take(120) ?: ""}")
+        val log = ChatLog.load(this); log.add(msg); ChatLog.save(this, log)
+    }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
