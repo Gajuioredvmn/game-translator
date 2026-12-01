@@ -909,12 +909,15 @@ class MainActivity : Activity() {
     }
 
     private fun showSettings() {
+        // 在設定頁裡按按鈕重畫時，留在原本的位置，不要跳回最上面
+        val keepY = (settingsView as? ScrollView)?.scrollY ?: 0
         settingsView?.let { content.removeView(it) }
         inputRow.visibility = View.GONE
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(16), dp(40)) }
         val scroll = ScrollView(this).apply { setBackgroundColor(BG); addView(col) }
         settingsView = scroll
         content.addView(scroll)
+        if (keepY > 0) scroll.post { scroll.scrollTo(0, keepY) }
 
         // ---- 模型（每個都可以單獨下載、卸載）----
         section(col, "模型管理")
