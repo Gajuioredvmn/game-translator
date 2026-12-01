@@ -129,7 +129,7 @@ object Adventure {
     // ---------- Wayfarer（英文冒險模型）＋自動翻譯 ----------
 
     /** 可以當冒險主持人的專用模型 */
-    val GMS = listOf(AiModel.WAYFARER, AiModel.MUSE)
+    val GMS = listOf(AiModel.MUSE)
 
     /** 選的主持人：null = 用平常的大腦（Gemma） */
     fun gm(ctx: Context): AiModel? {
@@ -186,7 +186,7 @@ object Adventure {
     /** 在 AI 執行緒呼叫：一回合冒險（中文進、中文出） */
     private fun storyTurn(ctx: Context, zh: String, starting: Boolean, onStage: (String) -> Unit): String {
         val m = gm(ctx) ?: return brainTurn(ctx, zh, onStage)
-        if (m != AiModel.WAYFARER && m != AiModel.MUSE) return chineseTurn(ctx, m, zh, starting, onStage)
+        if (m != AiModel.MUSE) return chineseTurn(ctx, m, zh, starting, onStage)
         return wayfarerTurn(ctx, m, zh, starting, onStage)
     }
 

@@ -98,21 +98,6 @@ enum class AiModel(
         minBytes = 600_000_000L,
         sizeText = "約 1.3 GB",
     ),
-    WAYFARER(
-        id = "wayfarer2",
-        label = "Wayfarer 2 12B（文字冒險專用，AI Dungeon 開源，英文模型，自動翻成中文）",
-        fileName = "Wayfarer-2-12B-Q4_K_M.gguf",
-        url = "https://huggingface.co/LatitudeGames/Wayfarer-2-12B-GGUF/resolve/main/Wayfarer-2-12B-Q4_K_M.gguf",
-        minBytes = 7_000_000_000L,
-        sizeText = "約 7.5 GB",
-        isLlm = false,
-        gguf = true,
-        fast = listOf(
-            "Wayfarer-2-12B-Q4_0.gguf" to "https://huggingface.co/LatitudeGames/Wayfarer-2-12B-GGUF/resolve/main/Wayfarer-2-12B-Q4_0.gguf",
-            "LatitudeGames_Wayfarer-2-12B-Q4_0.gguf" to "https://huggingface.co/bartowski/LatitudeGames_Wayfarer-2-12B-GGUF/resolve/main/LatitudeGames_Wayfarer-2-12B-Q4_0.gguf",
-        ),
-        fastMinBytes = 6_500_000_000L,
-    ),
     MUSE(
         id = "muse12b",
         label = "Muse 12B（文字冒險用，AI Dungeon 開源，文筆好、情感細膩；英文模型，自動翻成中文）",
@@ -165,12 +150,21 @@ enum class AiModel(
             "Qwen3.5-4B_int8.litertlm", "Qwen3.5-2B_int8.litertlm", "Qwen3.5-0.8B_int8.litertlm",
             "qwen2.5-14b-roleplay-zh-q4_k_m.gguf",
             // 大陸相關：Hermes 4（底子是阿里 Qwen）、Real-ESRGAN（騰訊）、Depth Anything（字節）
-            "NousResearch_Hermes-4-14B-Q4_K_M.gguf", "realesr-general-x4v3.onnx", "depth-anything-v2-small-int8.onnx",
+            "NousResearch_Hermes-4-14B-Q4_K_M.gguf",
+            // Wayfarer（會閃退，移除）
+            "Wayfarer-2-12B-Q4_K_M.gguf", "Wayfarer-2-12B-Q4_0.gguf", "LatitudeGames_Wayfarer-2-12B-Q4_0.gguf", "realesr-general-x4v3.onnx", "depth-anything-v2-small-int8.onnx",
         )
         fun cleanupRemoved(ctx: Context) {
             val d = dir(ctx)
             for (n in REMOVED_FILES) { File(d, n).delete(); File(d, "$n.part").delete() }
             File(d, "sherpa_breezyvoice").deleteRecursively() // BreezyVoice（底子是阿里 CosyVoice）
+            // 已移除模型還在下載的：取消
+            val sp = ctx.getSharedPreferences("assistant", Context.MODE_PRIVATE)
+            val dm = ctx.getSystemService(DownloadManager::class.java)
+            for (id in listOf("wayfarer2", "hermes4_14b", "upscale", "depth_v2s")) {
+                val dl = sp.getLong("dl_$id", -1L)
+                if (dl != -1L) { runCatching { dm?.remove(dl) }; sp.edit().remove("dl_$id").apply() }
+            }
         }
 
         fun dir(ctx: Context): File =
