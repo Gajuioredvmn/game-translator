@@ -4,5 +4,12 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - run: |
-          for r in unsloth/gemma-4-26B-A4B-it-GGUF ggml-org/gpt-oss-20b-GGUF; do echo "== $r"; curl -s "https://huggingface.co/api/models/$r/tree/main" | python3 -c "import json,sys;[print(f['path'],f.get('size')) for f in json.load(sys.stdin) if isinstance(f,dict) and f['path'].endswith('.gguf')]"; done
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          s(){ echo "## search $1"; curl -s "https://huggingface.co/api/models?search=$1&limit=25" | python3 -c "import json,sys;[print(m['id']) for m in json.load(sys.stdin)]"; }
+          s Breeze-ASR; s breeze-asr; s BreezyVoice; s breezyvoice
+          t(){ echo "== $1"; curl -s "https://huggingface.co/api/models/$1/tree/main" | python3 -c "import json,sys;[print(f['path'],f.get('size')) for f in json.load(sys.stdin) if isinstance(f,dict)]"; }
+          t MediaTek-Research/Breeze-ASR-25; t MediaTek-Research/Breeze-ASR-26; t MediaTek-Research/BreezyVoice
+          gh api repos/k2-fsa/sherpa-onnx/releases/tags/asr-models --paginate --jq '.assets[].name' | grep -i -E "breeze|taiwan|tw" | head
+          gh api repos/k2-fsa/sherpa-onnx/releases/tags/tts-models --paginate --jq '.assets[].name' | grep -i -E "breeze|taiwan|tw|cosy" | head
