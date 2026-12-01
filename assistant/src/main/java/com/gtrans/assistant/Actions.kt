@@ -32,7 +32,7 @@ object Actions {
 - 打電話（一般電話，從聯絡人找）：<動作>{"做":"打電話","對象":"崇哲"}</動作>
 - 導航：<動作>{"做":"導航","地點":"高雄車站"}</動作>
 - 手電筒：<動作>{"做":"手電筒","開關":"開"}</動作>（或 "關"）
-- 音量：<動作>{"做":"音量","調整":"大"}</動作>（"大"、"小"、"靜音"）
+- 音量：<動作>{"做":"音量","調整":"大","種類":"媒體"}</動作>（調整："大"、"小"、"靜音"、"取消靜音" 或 0～100 的數字；種類："媒體"、"鈴聲"、"鬧鐘"、"通話"、"全部"，沒說就用 "媒體"）
 - 代為操控其他 App（要在別的 App 裡幫使用者點按、打字，例如傳訊息、找設定）：<動作>{"做":"操控","目標":"打開 LINE，傳「我晚點到」給媽媽"}</動作>（目標要寫完整、具體）
 規則：有專門的動作（打電話、導航、回訊息…）就用專門的，比「操控」快很多；「操控」只用在其他 App 裡的操作（例如 LINE 通話、找設定）。
 不要自己寫「已開始幫你」「已設定」這類結果文字，App 會自己顯示結果。只有使用者要求或明顯需要時才寫動作；不確定時間就先問清楚，不要亂猜；動作行之外，用一句話說明你做了什麼。
@@ -143,14 +143,7 @@ object Actions {
                 val id = cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }
                 if (id == null) "🔦 這支手機沒有閃光燈" else { cm.setTorchMode(id, on); if (on) "🔦 手電筒開了" else "🔦 手電筒關了" }
             }
-            "音量" -> {
-                val am = ctx.getSystemService(android.media.AudioManager::class.java)
-                when (a.optString("調整")) {
-                    "靜音" -> { am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_MUTE, android.media.AudioManager.FLAG_SHOW_UI); "🔇 已靜音" }
-                    "小" -> { repeat(3) { am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_LOWER, if (it == 0) android.media.AudioManager.FLAG_SHOW_UI else 0) }; "🔉 音量調小了" }
-                    else -> { am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_UNMUTE, 0); repeat(3) { am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_RAISE, if (it == 0) android.media.AudioManager.FLAG_SHOW_UI else 0) }; "🔊 音量調大了" }
-                }
-            }
+            "音量" -> Volume.set(ctx, a.optString("調整"), a.optString("種類"))
             "接電話" -> if (Phone.answer(ctx)) "📞 已接聽" else "📞 沒辦法接聽（請到設定允許「接聽電話」權限）"
             "掛電話" -> if (Phone.decline(ctx)) "📞 已掛斷" else "📞 沒辦法掛斷（請到設定允許「接聽電話」權限）"
             "練功" -> {
@@ -412,5 +405,72 @@ object A11y {
         if (switchedOn(ctx)) return "🤖 無障礙開關是開的，但服務沒在跑。已幫你打開設定：把「離線助理・AI 練功與代為操控」關掉再打開一次。"
         return "🤖 無障礙權限沒開（浮動小圓鈕只是快速鍵，要把主開關打開（每次更新 App，系統都會自動關掉它）。已幫你打開設定：找「離線助理・AI 練功與代為操控」打開。" +
             "如果開關是灰色按不了：到 設定 → 應用程式 → 離線助理 → 右上角 ⋮ → 「允許受限制的設定」，再回來開。"
+    }
+}
+
+
+/** 調音量：可以大小聲、靜音，或直接設成幾 %；分媒體、鈴聲、鬧鐘、通話 */
+object Volume {
+    private val AM = android.media.AudioManager::class.java
+
+    private fun streams(kind: String): List<Pair<Int, String>> = when {
+        kind.contains("鈴") || kind.contains("通知") -> listOf(android.media.AudioManager.STREAM_RING to "鈴聲")
+        kind.contains("鬧") -> listOf(android.media.AudioManager.STREAM_ALARM to "鬧鐘")
+        kind.contains("通話") || kind.contains("電話") -> listOf(android.media.AudioManager.STREAM_VOICE_CALL to "通話")
+        kind.contains("全") -> listOf(android.media.AudioManager.STREAM_MUSIC to "媒體", android.media.AudioManager.STREAM_RING to "鈴聲",
+            android.media.AudioManager.STREAM_ALARM to "鬧鐘")
+        else -> listOf(android.media.AudioManager.STREAM_MUSIC to "媒體")
+    }
+
+    fun set(ctx: Context, how: String, kind: String): String {
+        val am = ctx.getSystemService(AM) ?: return "沒辦法調音量"
+        val out = ArrayList<String>()
+        for ((st, name) in streams(kind)) {
+            val max = am.getStreamMaxVolume(st)
+            val r = runCatching {
+                val pct = Regex("\\d+").find(how)?.value?.toIntOrNull()
+                when {
+                    pct != null -> {
+                        am.setStreamVolume(st, (max * pct.coerceIn(0, 100) + 50) / 100, android.media.AudioManager.FLAG_SHOW_UI)
+                        "$name ${pct.coerceIn(0, 100)}%"
+                    }
+                    how.contains("取消") || how.contains("恢復") -> { am.adjustStreamVolume(st, android.media.AudioManager.ADJUST_UNMUTE, android.media.AudioManager.FLAG_SHOW_UI); "$name 取消靜音" }
+                    how.contains("靜音") || how.contains("關掉") -> { am.adjustStreamVolume(st, android.media.AudioManager.ADJUST_MUTE, android.media.AudioManager.FLAG_SHOW_UI); "$name 靜音" }
+                    how.contains("最大") -> { am.setStreamVolume(st, max, android.media.AudioManager.FLAG_SHOW_UI); "$name 最大聲" }
+                    how.contains("小") || how.contains("低") || how.contains("降") -> {
+                        val v = maxOf(0, am.getStreamVolume(st) - maxOf(1, max / 5))
+                        am.setStreamVolume(st, v, android.media.AudioManager.FLAG_SHOW_UI); "$name 調小到 ${v * 100 / max}%"
+                    }
+                    else -> {
+                        am.adjustStreamVolume(st, android.media.AudioManager.ADJUST_UNMUTE, 0)
+                        val v = minOf(max, am.getStreamVolume(st) + maxOf(1, max / 5))
+                        am.setStreamVolume(st, v, android.media.AudioManager.FLAG_SHOW_UI); "$name 調大到 ${v * 100 / max}%"
+                    }
+                }
+            }.getOrElse { "$name 調不了（可能是勿擾模式，要到設定允許）" }
+            out += r
+        }
+        return "🔊 " + out.joinToString("、")
+    }
+
+    /** 不用等 AI 的常見說法：「大聲一點」「小聲點」「音量調到 50」「鈴聲靜音」 */
+    fun quick(ctx: Context, text: String): String? {
+        val t = text.replace(Regex("[\\s，。！!？?]"), "")
+        if (t.length > 20) return null
+        val kind = when {
+            t.contains("鈴") -> "鈴聲"; t.contains("鬧鐘") -> "鬧鐘"; t.contains("通話") -> "通話"; t.contains("全部") -> "全部"; else -> "媒體"
+        }
+        val hasVol = Regex("音量|聲音|鈴聲|大聲|小聲|靜音").containsMatchIn(t)
+        if (!hasVol || Regex("唱|講|說|唸|念|叫|罵|笑").containsMatchIn(t)) return null
+        val num = Regex("(\\d{1,3})(%|％|趴)?").find(t)?.groupValues?.get(1)
+        return when {
+            num != null && Regex("音量|聲音|鈴聲").containsMatchIn(t) -> set(ctx, num, kind)
+            Regex("取消靜音|解除靜音|恢復聲音").containsMatchIn(t) -> set(ctx, "取消靜音", kind)
+            t.contains("靜音") -> set(ctx, "靜音", kind)
+            Regex("最大聲|開到最大|調到最大").containsMatchIn(t) -> set(ctx, "最大", kind)
+            Regex("大聲|調大|大一點|提高|放大").containsMatchIn(t) -> set(ctx, "大", kind)
+            Regex("小聲|調小|小一點|降低|關小").containsMatchIn(t) -> set(ctx, "小", kind)
+            else -> null
+        }
     }
 }

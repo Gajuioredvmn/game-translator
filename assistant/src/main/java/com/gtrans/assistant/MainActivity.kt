@@ -279,6 +279,13 @@ class MainActivity : Activity() {
             Toast.makeText(this, note, Toast.LENGTH_LONG).show()
             aiText = ai
         }
+        // 調音量：直接做，不用等 AI
+        if (audio == null && image == null && !Adventure.active(this)) Volume.quick(this, text)?.let { r ->
+            val u = ChatMsg(true, text); messages.add(u); addBubble(u)
+            val m = ChatMsg(false, r); messages.add(m); addBubble(m)
+            scrollDown(); ChatLog.save(this, messages)
+            return
+        }
         // 常用指令（打電話、打 LINE、傳 LINE）直接做，不用等 AI
         if (audio == null && image == null && !Adventure.active(this)) {
             val quick = QuickIntent.run(this, text)
