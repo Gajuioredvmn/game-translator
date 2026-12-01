@@ -30,6 +30,8 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
     private var conv: Conversation? = null
     /** GGUF 模型用 llama.cpp */
     private var llama: Llama? = null
+    /** llama.cpp 引擎的模型（給做遊戲等長篇寫作直接用） */
+    fun llamaOrNull(): Llama? = llama
     /** llama.cpp 用：同一段對話固定同一份系統指令，前面算過的才能沿用（不然每句都要從頭重算） */
     private var sysCache: String? = null
     private fun sys(): String = sysCache ?: ((if (model == AiModel.GPTOSS) "Reasoning: low\n" else "") + systemPrompt(ctx)).also { sysCache = it }

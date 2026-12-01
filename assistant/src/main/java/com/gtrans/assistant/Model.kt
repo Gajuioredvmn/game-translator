@@ -186,12 +186,20 @@ object Prefs {
     /** 雙模型：平常用 E4B（快），難題自動換 12B */
     fun dual(ctx: Context): Boolean = sp(ctx).getBoolean("dual", true)
     fun setDual(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("dual", v).apply()
-    /** 雙模型時，難題交給誰（12B 或 Inkling） */
-    fun smartModel(ctx: Context): AiModel = AiModel.G12B
+    private val CODE = Regex("程式|程式碼|code|python|javascript|kotlin|java|html|css|sql|bug|演算法|數學|計算|算式|方程|微積分|機率|證明|邏輯|推理|謎題", RegexOption.IGNORE_CASE)
+    private val SMART = listOf(AiModel.GEMMA26, AiModel.G12B, AiModel.GPTOSS)
+    /** 自動切換：程式、數學、邏輯 → GPT-OSS；其他難題 → Gemma 26B（沒有就 12B） */
+    fun smartModel(ctx: Context, text: String = ""): AiModel {
+        if (CODE.containsMatchIn(text) && ModelStore.isReady(ctx, AiModel.GPTOSS)) return AiModel.GPTOSS
+        return SMART.firstOrNull { ModelStore.isReady(ctx, it) } ?: AiModel.G12B
+    }
+    /** 設定頁顯示用：有哪些大腦可以自動切換 */
+    fun smartNames(ctx: Context): String = SMART.filter { ModelStore.isReady(ctx, it) }
+        .joinToString("、") { when (it) { AiModel.GEMMA26 -> "Gemma 26B"; AiModel.G12B -> "12B"; else -> "GPT-OSS" } }
     fun setSmartModel(ctx: Context, m: AiModel) = sp(ctx).edit().putString("smart", m.id).apply()
     /** 雙模型只在選 E4B 或 12B 時啟用；選了別的模型就照你選的用 */
     fun dualActive(ctx: Context): Boolean = dual(ctx) && model(ctx) in listOf(AiModel.E4B, AiModel.G12B) &&
-        ModelStore.isReady(ctx, AiModel.E4B) && ModelStore.isReady(ctx, smartModel(ctx))
+        ModelStore.isReady(ctx, AiModel.E4B) && SMART.any { ModelStore.isReady(ctx, it) }
     /** 現在平常用的模型 */
     fun primary(ctx: Context): AiModel = if (dualActive(ctx)) AiModel.E4B else model(ctx)
 

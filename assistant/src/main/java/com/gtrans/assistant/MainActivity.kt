@@ -182,7 +182,7 @@ class MainActivity : Activity() {
         micBtn = roundButton("🎤") {}
         setupMic()
         inputRow.addView(micBtn)
-        sendBtn = roundButton("➤") { if (busy) { brain?.cancel(); Assistant.smart?.cancel() } else sendText() }
+        sendBtn = roundButton("➤") { if (busy) { brain?.cancel(); Assistant.smart?.cancel(); GameMaker.cancel() } else sendText() }
         inputRow.addView(sendBtn)
         root.addView(inputRow)
 
@@ -245,6 +245,7 @@ class MainActivity : Activity() {
                 true
             }
         }
+        if (!m.fromUser && m.text.startsWith("🎮") && m.text.contains("點這裡開始玩")) tv.setOnClickListener { GameMaker.play(this) }
         wrap.addView(tv)
         chatList.addView(wrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         return tv
@@ -327,6 +328,42 @@ class MainActivity : Activity() {
                 return
             }
         }
+        // 做小遊戲／改遊戲／玩遊戲
+        if (audio == null && image == null && !Adventure.active(this)) GameMaker.detect(this, text)?.let { kind ->
+            val u = ChatMsg(true, text); messages.add(u); addBubble(u)
+            when (kind) {
+                GameMaker.Kind.PLAY -> {
+                    val r = ChatMsg(false, "🎮 打開「${GameMaker.last(this)?.let { GameMaker.titleOf(it) }}」"); messages.add(r); addBubble(r)
+                    GameMaker.play(this)
+                }
+                GameMaker.Kind.END -> {
+                    GameMaker.editing = false
+                    val r = ChatMsg(false, "好，遊戲存好了。想玩的時候說「玩遊戲」就會打開。"); messages.add(r); addBubble(r)
+                }
+                else -> {
+                    val modify = kind == GameMaker.Kind.MODIFY
+                    val r = ChatMsg(false, if (modify) "🛠️ 準備改遊戲…" else "🎮 準備做遊戲…"); messages.add(r)
+                    val bv = addBubble(r); scrollDown()
+                    markBusy(true)
+                    worker.execute {
+                        val res = runCatching { GameMaker.build(this, text, modify) { st -> main.post { bv.text = st; setStatus(st) } } }
+                        main.post {
+                            res.onSuccess { f ->
+                                r.text = "🎮 「${GameMaker.titleOf(f)}」${if (modify) "改好了" else "做好了"}！點這裡開始玩\n" +
+                                    "想調整就直接說，例如「球太快」「加音效」「難一點」；說「不改了」結束修改。"
+                                bv.text = r.text
+                                bv.setOnClickListener { GameMaker.play(this, f) }
+                                GameMaker.play(this, f)
+                            }.onFailure { r.text = "⚠️ ${it.message ?: it.toString()}"; bv.text = r.text }
+                            markBusy(false); scrollDown(); ChatLog.save(this, messages)
+                        }
+                    }
+                    return
+                }
+            }
+            scrollDown(); ChatLog.save(this, messages)
+            return
+        }
         val userMsg = ChatMsg(true, if (audio != null) "🎤 語音訊息" else text, imagePath, audio != null)
         messages.add(userMsg)
         addBubble(userMsg)
@@ -358,14 +395,16 @@ class MainActivity : Activity() {
             append(if (audio != null) "（使用者用語音說了這段話，請聽完後直接回答他。）" else aiText)
         }
         val hard = audio == null && Assistant.isHard(this, text)
+        val pick = if (hard) Assistant.smartFor(this, text) else null
         worker.execute {
             val result = runCatching {
                 // 雙模型：難題交給 12B（第一次要等它載入）
                 val use = if (hard) {
-                    if (Assistant.smart == null) main.post { bubble.text = "🧠 換大腦認真想，第一次要載入一下…"; setStatus("載入 ${Prefs.smartModel(this).name} 中…") }
-                    Assistant.smartBrain(this) ?: b
+                    val nm = pick?.label?.substringBefore('（') ?: ""
+                    if (Assistant.smart?.model != pick) main.post { bubble.text = "🧠 自動換成 $nm 認真想，載入一下（約半分鐘）…"; setStatus("載入 $nm 中…") }
+                    Assistant.smartBrain(this, text) ?: b
                 } else b
-                if (use !== b) main.post { setStatus("${use.model.name} 認真想中…（按 ■ 停止）") }
+                if (use !== b) main.post { setStatus("${use.model.label.substringBefore('（')} 認真想中…（按 ■ 停止）") }
                 use.ask(prompt, image, audio) { partial ->
                     main.post {
                         bubble.text = Actions.split(partial).first.ifEmpty { "…" }
@@ -465,6 +504,7 @@ class MainActivity : Activity() {
                 // 新對話也一併結束文字冒險
                 if (Adventure.active(this)) Adventure.command(this, "結束冒險")
                 Adventure.cancel()
+                GameMaker.cancel(); GameMaker.editing = false
                 messages.clear()
                 chatList.removeAllViews()
                 ChatLog.clear(this)
@@ -774,7 +814,7 @@ class MainActivity : Activity() {
     private fun readyText(b: Brain) = buildString {
         append(if (Prefs.web(this@MainActivity)) "可上網查詢" else "離線")
         append("・${b.model.name}")
-        if (Prefs.dualActive(this@MainActivity)) append("（難題用 ${Prefs.smartModel(this@MainActivity).name}）")
+        if (Prefs.dualActive(this@MainActivity)) append("（難題自動換 ${Prefs.smartNames(this@MainActivity)}）")
         append("・${b.backendName}")
         if (b.canSee) append("・看圖")
         if (b.canHear) append("・聽聲音")
@@ -930,9 +970,8 @@ class MainActivity : Activity() {
                 unloadBrain { ensureLoaded(); showSettings() }
             }
         })
-        val smartName = "12B"
-        note(col, if (Prefs.dualActive(this)) "✅ 雙模型啟用中。說「認真想」「仔細分析」「寫程式」或問很長的問題，會自動交給 $smartName。"
-            else "要 E4B 和 $smartName 都下載好才會啟用雙模型。")
+        note(col, if (Prefs.dualActive(this)) "✅ 自動切換模型啟用中：平常用 E4B（最快）；寫程式、數學、邏輯自動換 GPT-OSS；其他難題（「認真想」「仔細分析」或很長的問題）自動換 Gemma 26B（沒有就用 12B）。現在可用：${Prefs.smartNames(this)}。第一次換要載入約半分鐘。"
+            else "主要模型選 E4B，再下載 Gemma 26B、GPT-OSS 或 12B 其中之一，就會自動切換：平常快、難題聰明。
         run {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             row.addView(TextView(this).apply { text = "文字冒險主持："; textSize = 14f })

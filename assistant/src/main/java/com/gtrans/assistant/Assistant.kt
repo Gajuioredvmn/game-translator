@@ -22,7 +22,6 @@ object Assistant {
     @Volatile var brain: Brain? = null
     /** 雙模型時的「認真想」大腦（12B，用到才載入） */
     @Volatile var smart: Brain? = null
-    @Volatile private var smartFailed = false
 
     private val HARD = Regex("認真|仔細|詳細|深入|寫程式|程式碼|程式|code|python|javascript|kotlin|分析|比較|規劃|計畫|推理|數學|證明|翻譯|為什麼|怎麼辦|建議", RegexOption.IGNORE_CASE)
 
@@ -31,22 +30,33 @@ object Assistant {
 
     /** 這個問題要不要交給「難題模型」 */
     fun isHard(ctx: Context, text: String): Boolean =
-        Prefs.dualActive(ctx) && !smartFailed && (looksHard(text) || Adventure.active(ctx))
+        Prefs.dualActive(ctx) && (looksHard(text) || Adventure.active(ctx))
 
-    /** 取得 12B（在 AI 執行緒呼叫；載入失敗就回傳 null，改用平常的） */
-    fun smartBrain(ctx: Context): Brain? {
-        smart?.let { return it }
-        if (smartFailed) return null
+    private val failedSmart = HashSet<String>()
+
+    /** 這題會交給哪個大腦（自動切換） */
+    fun smartFor(ctx: Context, text: String): AiModel = Prefs.smartModel(ctx, text)
+
+    /**
+     * 自動切換：依題目挑大腦（程式／數學 → GPT-OSS，其他難題 → Gemma 26B 或 12B）。
+     * 一次只留一個大模型在記憶體；換題型時先關掉上一個。在 AI 執行緒呼叫；載入失敗回傳 null，改用平常的。
+     */
+    fun smartBrain(ctx: Context, text: String = ""): Brain? {
         val app = ctx.applicationContext
+        val sm = Prefs.smartModel(app, text)
+        smart?.let { if (it.model == sm) return it; smart = null; runCatching { it.close() } }
+        if (sm.id in failedSmart) return null
+        // 做遊戲用的模型如果是另一份，先關掉省記憶體
+        runCatching { GameMaker.unload() }
+        System.gc()
         val sp = app.getSharedPreferences("assistant", Context.MODE_PRIVATE)
-        val sm = Prefs.smartModel(app)
         sp.edit().putString("loading_model", sm.id).commit()
         val b = Brain(app, sm)
         val r = runCatching { b.load() }
         sp.edit().remove("loading_model").commit()
         return if (r.isSuccess) { smart = b; b } else {
             runCatching { b.close() }
-            smartFailed = true
+            failedSmart.add(sm.id)
             Prefs.setLoadError(app, sm, r.exceptionOrNull()?.message ?: "載入失敗")
             null
         }
@@ -83,7 +93,7 @@ object Assistant {
         val s2 = smart
         brain = null
         smart = null
-        smartFailed = false
+        failedSmart.clear()
         worker.execute {
             runCatching { b?.close() }
             runCatching { s2?.close() }

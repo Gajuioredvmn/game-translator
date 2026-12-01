@@ -107,6 +107,10 @@ class Llama private constructor(private var handle: Long, private val style: Str
         return r
     }
 
+    /** 長篇寫作（例如寫遊戲程式）：不影響聊天紀錄，可以看到寫的進度 */
+    fun write(system: String, user: String, maxTokens: Int, temp: Float, onPartial: (String) -> Unit): String =
+        run(listOf(Msg("system", system), Msg("user", user)), maxTokens, temp, false, onPartial) ?: throw IllegalStateException("內容太長")
+
     /** 不影響聊天紀錄的一次問答 */
     fun once(system: String, user: String, maxTokens: Int = 256): String =
         run(listOf(Msg("system", system), Msg("user", user)), maxTokens, 0f, false) {} ?: throw IllegalStateException("內容太長")
