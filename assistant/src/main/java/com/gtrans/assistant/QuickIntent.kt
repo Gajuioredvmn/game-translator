@@ -98,17 +98,17 @@ object QuickIntent {
                 SystemClock.sleep(2000)
             }
         }
-        svc.findNode(HOME_TAB)?.let { svc.tapNode(it); SystemClock.sleep(1200) } ?: return fail(svc)
+        svc.findNode(HOME_TAB, self = true)?.let { svc.clickNode(it); SystemClock.sleep(1500) } ?: return fail(svc)
         step(svc, "搜尋 $name")
-        val search = svc.findNode(Regex("^(搜尋|Search)|搜尋$|搜尋好友"))
-        if (search != null) { svc.tapNode(search); SystemClock.sleep(1000) }
+        val search = svc.findNode(Regex("^(搜尋|Search)|搜尋$|搜尋好友"), self = true)
+        if (search != null) { svc.clickNode(search); SystemClock.sleep(1200) }
         val box = svc.findEditable() ?: return fail(svc)
         svc.setText(box, name)
         SystemClock.sleep(1800)
         step(svc, "點 $name")
-        val friend = svc.findNode(Regex(Regex.escape(name)), exclude = box) ?: return fail(svc)
-        svc.tapNode(friend)
-        SystemClock.sleep(1800)
+        val friend = svc.findNode(Regex(Regex.escape(name)), exclude = box, self = true) ?: return fail(svc)
+        svc.clickNode(friend)
+        SystemClock.sleep(2000)
         step(svc, "找語音通話按鈕")
         // 好友個人頁面直接有「語音通話」；聊天室要先按右上角電話圖示，再從選單選「語音通話」。絕不碰「視訊」
         val voice = Regex("^(語音通話|免費通話|Voice call)$", RegexOption.IGNORE_CASE)

@@ -507,6 +507,25 @@ class AutoPlayService : AccessibilityService() {
         return true
     }
 
+    /** 用「點擊」動作按（比模擬手指可靠）；按鈕本身不能點才改成模擬手指點中心 */
+    fun clickNode(n: AccessibilityNodeInfo): Boolean {
+        val r0 = Rect(); n.getBoundsInScreen(r0)
+        val area0 = maxOf(1, r0.width() * r0.height())
+        // 往上找可以點的那層，但不要找到把旁邊按鈕也包進去的大框框
+        var c: AccessibilityNodeInfo? = n
+        var depth = 0
+        while (c != null && depth < 4) {
+            if (c.isClickable) {
+                val r = Rect(); c.getBoundsInScreen(r)
+                if (r.width() * r.height() <= area0 * 6 &&
+                    runCatching { c.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)) return true
+                break
+            }
+            c = c.parent; depth++
+        }
+        return tapNode(n)
+    }
+
     fun setText(n: AccessibilityNodeInfo, text: String): Boolean {
         runCatching { n.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
         val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
