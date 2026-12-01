@@ -177,7 +177,11 @@ class WakeService : Service() {
         r.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
                 errorStreak = 0; speechStart = android.os.SystemClock.uptimeMillis()
-                status(if (conversing) "👂 在聽，直接說話" else "👂 等你叫「${Prefs.name(this@WakeService)}」")
+                status(when {
+                    mode == Mode.YESNO -> "❓ 在聽，請說「好」或「不要」"
+                    conversing -> "👂 在聽，直接說話"
+                    else -> "👂 等你叫「${Prefs.name(this@WakeService)}」"
+                })
             }
             override fun onBeginningOfSpeech() { heardSound = true; speechStart = android.os.SystemClock.uptimeMillis() - 300; status("🗣️ 聽到聲音…") }
             override fun onRmsChanged(rmsdB: Float) {

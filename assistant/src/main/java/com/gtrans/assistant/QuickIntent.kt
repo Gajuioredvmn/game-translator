@@ -53,7 +53,8 @@ object QuickIntent {
                     log.add(ChatMsg(false, "🔧 LINE 固定步驟卡在「$failStep」，當時畫面上的字：\n" + failScreen.take(600)))
                     ChatLog.save(ctx, log)
                 }
-                Report.say(ctx, Agent.start(ctx, "打開 LINE，在主頁搜尋「$name」，點好友後按「語音通話」打給他，看到通話中才算完成")) }
+                Report.say(ctx, "📞 沒打成：LINE 的步驟卡在「$failStep」。為了不按錯成視訊，我先停下來，請你自己按一下；上面那則 🔧 訊息可以截圖拿來除錯")
+                AutoPlayService.instance?.hideBanner() }
             else Report.say(ctx, r)
         }.start()
         return "📞 幫你用 LINE 打給$name…"
@@ -76,11 +77,24 @@ object QuickIntent {
     /** 回傳結果文字；回傳 null 代表固定步驟走不下去 */
     private fun lineCall(ctx: Context, svc: AutoPlayService, name: String): String? {
         step(svc, "打開 LINE")
-        main.post { Actions.openApp(ctx, "LINE") }
-        SystemClock.sleep(2500)
+        // 從頭開 LINE（不要停在上次的聊天室或別的畫面）
+        val launch = ctx.packageManager.getLaunchIntentForPackage("jp.naver.line.android")
+        if (launch != null) main.post {
+            runCatching { ctx.startActivity(launch.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK)) }
+        } else main.post { Actions.openApp(ctx, "LINE") }
+        SystemClock.sleep(3000)
         if (svc.currentPackage()?.contains("line", true) != true) return fail(svc)
         step(svc, "到主頁")
-        svc.findNode(Regex("^(主頁|首頁|Home)$"))?.let { svc.tapNode(it); SystemClock.sleep(1200) }
+        // 還不在有「主頁」分頁的畫面就按返回，最多 4 次
+        repeat(4) {
+            if (svc.findNode(Regex("^(主頁|首頁|Home)$")) != null) return@repeat
+            svc.back(); SystemClock.sleep(900)
+            if (svc.currentPackage()?.contains("line", true) != true) {
+                main.post { launch?.let { ctx.startActivity(it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+                SystemClock.sleep(2000)
+            }
+        }
+        svc.findNode(Regex("^(主頁|首頁|Home)$"))?.let { svc.tapNode(it); SystemClock.sleep(1200) } ?: return fail(svc)
         step(svc, "搜尋 $name")
         val search = svc.findNode(Regex("^(搜尋|Search)|搜尋$|搜尋好友"))
         if (search != null) { svc.tapNode(search); SystemClock.sleep(1000) }
