@@ -1,13 +1,20 @@
-name: Probe hf
+name: Probe
 on: push
 jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - run: |
-          for q in qwen2.5-14B-roleplay-zh Hermes-4-14B-GGUF; do
-            echo "## search $q"; curl -s "https://huggingface.co/api/models?search=$q&limit=15" | python3 -c "import json,sys;[print(m['id']) for m in json.load(sys.stdin)]"
-          done
-          for r in $(curl -s "https://huggingface.co/api/models?search=qwen2.5-14B-roleplay-zh&limit=15" | python3 -c "import json,sys;[print(m['id']) for m in json.load(sys.stdin)]") NousResearch/Hermes-4-14B-GGUF bartowski/NousResearch_Hermes-4-14B-GGUF; do
-            echo "== $r"; curl -s "https://huggingface.co/api/models/$r/tree/main" | python3 -c "import json,sys;[print(f['path'],f.get('size')) for f in json.load(sys.stdin) if isinstance(f,dict) and f['path'].endswith('.gguf')]" 2>/dev/null || true
-          done
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "## LFM"; curl -s "https://huggingface.co/api/models?search=LFM2.5-8B-A1B&limit=20" | python3 -c "import json,sys;[print(m['id']) for m in json.load(sys.stdin)]"
+          for r in LiquidAI/LFM2.5-8B-A1B-GGUF LiquidAI/LFM2-8B-A1B-GGUF; do echo "== $r"; curl -s "https://huggingface.co/api/models/$r/tree/main" | python3 -c "import json,sys;[print(f['path'],f.get('size')) for f in json.load(sys.stdin) if isinstance(f,dict)]" 2>/dev/null; done
+          echo "## sherpa"; gh api repos/k2-fsa/sherpa-onnx/releases --jq '.[0].tag_name'
+          TAG=$(gh api repos/k2-fsa/sherpa-onnx/releases --jq '.[0].tag_name')
+          gh api repos/k2-fsa/sherpa-onnx/releases/tags/$TAG --jq '.assets[].name' | grep -i android | head
+          gh api repos/k2-fsa/sherpa-onnx/releases/tags/tts-models --jq '.assets[] | .name + " " + (.size|tostring)' | grep -i -E "kokoro|zh|vits-zh|matcha" | head -30
+          gh api repos/k2-fsa/sherpa-onnx/releases/tags/asr-models --jq '.assets[] | .name + " " + (.size|tostring)' | grep -i -E "whisper|silero|moonshine" | head -30
+          AS=$(gh api repos/k2-fsa/sherpa-onnx/releases/tags/$TAG --jq '.assets[].browser_download_url' | grep -E "android\.tar\.bz2$" | head -1); echo "AS=$AS"
+          curl -sL "$AS" -o a.tar.bz2 && tar tjf a.tar.bz2 | grep arm64 | head; mkdir x && tar xjf a.tar.bz2 -C x && strings $(find x -name libonnxruntime.so | grep arm64) | grep -m3 -E "^1\.[0-9]+\.[0-9]+$|ORT_API_VERSION|onnxruntime version"
+          ls -la $(find x -path "*arm64*" -name "*.so")
+          gh api repos/k2-fsa/sherpa-onnx/releases/tags/$TAG --jq '.assets[].name' | grep -i -E "aar|java|kotlin" | head
