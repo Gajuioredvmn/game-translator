@@ -359,6 +359,10 @@ class MainActivity : Activity() {
                     val r = ChatMsg(false, "🎮 打開「${GameMaker.last(this)?.let { GameMaker.titleOf(it) }}」"); messages.add(r); addBubble(r)
                     GameMaker.play(this)
                 }
+                GameMaker.Kind.INFO -> {
+                    val r = ChatMsg(false, GameMaker.INFO_TEXT); messages.add(r); addBubble(r)
+                    if (convMode) speaker.say("可以，直接說幫我做一個打磚塊，我就開始做。") { listenAgain() }
+                }
                 GameMaker.Kind.END -> {
                     GameMaker.editing = false
                     val r = ChatMsg(false, "好，遊戲存好了。想玩的時候說「玩遊戲」就會打開。"); messages.add(r); addBubble(r)

@@ -320,6 +320,8 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
             val sb = StringBuilder()
             sb.append("你是「${Prefs.name(ctx)}」，使用者手機裡的離線個人助理，完全在手機上執行、不連網。\n")
             sb.append("個性與說話方式：${Prefs.persona(ctx)}\n")
+            sb.append("你會做遊戲：App 能用寫程式的模型做出手機上玩的 2D 小遊戲（打磚塊、貪吃蛇、射擊、平台跳躍、簡化版格鬥等）。" +
+                "使用者想做遊戲時，不要說做不到，告訴他直接說「幫我做一個（遊戲名稱）」就會開始做，做好自動打開，之後可以說要改哪裡。\n")
             sb.append("一律用台灣繁體中文回答（使用者用其他語言時可以跟著用），簡潔、口語，手機螢幕小，除非使用者要求，否則不要長篇大論。\n")
             if (Prefs.web(ctx)) {
                 sb.append("使用者允許你上網查詢。遇到需要最新消息或你不確定的事實（新聞、天氣、價格、近期事件）時，" +

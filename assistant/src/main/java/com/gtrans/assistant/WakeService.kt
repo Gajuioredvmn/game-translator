@@ -524,6 +524,35 @@ class WakeService : Service() {
             say(q.replace(Regex("^\\W+"), ""))
             return
         }
+        // 做遊戲／改遊戲／玩遊戲
+        if (!Adventure.active(this)) GameMaker.detect(this, cmd)?.let { kind ->
+            fun log(a: String) = runCatching { val l = ChatLog.load(this); l.add(ChatMsg(true, "🎙️ $cmd")); l.add(ChatMsg(false, a)); ChatLog.save(this, l) }
+            when (kind) {
+                GameMaker.Kind.INFO -> { log(GameMaker.INFO_TEXT); say("可以，直接說幫我做一個打磚塊，我就開始做。") }
+                GameMaker.Kind.PLAY -> { log("🎮 打開遊戲"); GameMaker.play(this); say("好，打開遊戲") }
+                GameMaker.Kind.END -> { GameMaker.editing = false; log("好，遊戲存好了。"); say("好，遊戲存好了，想玩說玩遊戲") }
+                else -> {
+                    if (Assistant.busy) { say("我還在忙上一件事"); return }
+                    val modify = kind == GameMaker.Kind.MODIFY
+                    Assistant.busy = true
+                    say(if (modify) "好，我來改，等我一下" else "好，開始做遊戲，大概要幾分鐘，做好會自動打開")
+                    val h = android.os.Handler(mainLooper)
+                    Assistant.worker.execute {
+                        val r = runCatching { GameMaker.build(this, cmd, modify) { st -> h.post { updateNote(st) } } }
+                        h.post {
+                            Assistant.busy = false
+                            updateNote(idleNote())
+                            r.onSuccess { f ->
+                                log("🎮 「${GameMaker.titleOf(f)}」${if (modify) "改好了" else "做好了"}！點這裡開始玩\n想調整就直接說，例如「球太快」「加音效」；說「不改了」結束修改。")
+                                say("遊戲${if (modify) "改" else "做"}好了，打開給你玩")
+                                GameMaker.play(this, f)
+                            }.onFailure { e -> log("⚠️ ${e.message}"); say(e.message ?: "沒做成功") }
+                        }
+                    }
+                }
+            }
+            return
+        }
         if (Assistant.brain == null) { say("模型還沒準備好"); return }
         pause()
         convIdleDeadline = System.currentTimeMillis() + CONV_IDLE_MS

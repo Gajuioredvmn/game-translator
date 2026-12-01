@@ -11,7 +11,7 @@ import java.io.File
  * - 「玩遊戲」再打開最近做的遊戲；「不改了」結束修改
  */
 object GameMaker {
-    enum class Kind { MAKE, MODIFY, PLAY, END }
+    enum class Kind { MAKE, MODIFY, PLAY, END, INFO }
 
     private val MAKE = Regex("(做|寫|製作|設計|弄|開發|生成?|來)(一個|一款|個|款)?.{0,12}(小遊戲|遊戲)|(小遊戲|遊戲).{0,3}(做|寫)(一個|個|一款)")
     private val NOT_MAKE = Regex("文字冒險|冒險|角色扮演|跑團")
@@ -19,6 +19,18 @@ object GameMaker {
     private val NOT_MOD = Regex("提醒|行事曆|鬧鐘|簡訊|LINE|line|電話|打給|音量|螢幕|黑屏|筆記|記住")
     private val PLAY = Regex("^(玩|開|打開|開始玩|再玩|繼續玩|玩一下)(剛剛的|剛才的|那個)?(小遊戲|遊戲|它)?[。！!]?$")
     private val END = Regex("^(不改了|不用改了|這樣就好|做好了|完成了|結束做遊戲|不做了)[。！!]?$")
+
+    private val INFO = Regex("(可以|能|會|能不能|可不可以)(幫我)?(做|寫|製作|設計)(什麼|甚麼|哪些|哪種|那些)?(樣的|種)?(小)?遊戲")
+    private val NAMES = Regex("雙截龍|打磚塊|貪吃蛇|俄羅斯方塊|小精靈|吃豆|太空侵略者|小蜜蜂|飛機大戰|射擊|跳躍|瑪利|馬力歐|flappy|2048|踩地雷|五子棋|井字|象棋|西洋棋|賽車|塔防|跑酷|消消樂|三消|接龍|撲克|21點|打地鼠|乒乓|桌球|彈珠|格鬥|快打|拳皇|RPG|迷宮|釣魚|節奏|音遊", RegexOption.IGNORE_CASE)
+    private val FOLLOW = Regex("^(那|那麼|改|換)?(做|來)?(個|一個)?(.{1,14}?)(遊戲)?(呢|吧|好了|可以嗎|行嗎|也可以嗎|也行嗎)[？?。！!]?$")
+    /** 剛聊到做遊戲：短短一句「打磚塊呢」也算要做 */
+    @Volatile private var talkUntil = 0L
+    /** 用在 INFO：說明可以做什麼 */
+    const val INFO_TEXT = "🎮 我可以幫你做手機上玩的 2D 遊戲（完全離線）：打磚塊、貪吃蛇、俄羅斯方塊、太空射擊、平台跳躍、塔防、" +
+        "簡化版橫向格鬥（像雙截龍那種）都可以。\n直接說「幫我做一個打磚塊」就開始做（要幾分鐘），做好會自動打開；" +
+        "之後說「球太快」「加第二關」「加音效」就能改。"
+    /** 做好的遊戲要怎麼稱呼（給 FOLLOW 用） */
+    var followName = ""
 
     /** 剛做完遊戲：接下來說「改…」都算改這個遊戲 */
     @Volatile var editing = false
@@ -33,9 +45,18 @@ object GameMaker {
 
     fun detect(ctx: Context, text: String): Kind? {
         val t = text.trim()
+        val now = System.currentTimeMillis()
         if (END.matches(t) && editing) return Kind.END
         if (PLAY.matches(t) && last(ctx) != null) return Kind.PLAY
-        if (MAKE.containsMatchIn(t) && !NOT_MAKE.containsMatchIn(t)) return Kind.MAKE
+        if (NOT_MAKE.containsMatchIn(t)) return null
+        if (INFO.containsMatchIn(t)) { talkUntil = now + 300_000; return Kind.INFO }
+        if (MAKE.containsMatchIn(t)) { talkUntil = now + 300_000; return Kind.MAKE }
+        // 「幫我做打磚塊」「我要雙截龍」：有做的意思＋遊戲名稱
+        if (NAMES.containsMatchIn(t) && Regex("做|寫|製作|來|要|想").containsMatchIn(t)) { talkUntil = now + 300_000; return Kind.MAKE }
+        // 剛聊到做遊戲：「打磚塊呢」「那貪吃蛇好了」
+        if (now < talkUntil && !editing && t.length <= 18) FOLLOW.matchEntire(t)?.let { m ->
+            followName = m.groupValues[4].trim(); talkUntil = now + 300_000; return Kind.MAKE
+        }
         if (editing && last(ctx) != null && t.length <= 80 && MOD.containsMatchIn(t) && !NOT_MOD.containsMatchIn(t)) return Kind.MODIFY
         return null
     }
