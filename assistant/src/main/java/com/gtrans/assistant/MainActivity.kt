@@ -249,6 +249,25 @@ class MainActivity : Activity() {
         if (busy) return
         speaker.stop()
         var aiText = text
+        // 附照片＋說「放大／去背／景深」：直接用照片工具
+        if (image != null && imagePath != null) PhotoTools.detect(text)?.let { tool ->
+            val u = ChatMsg(true, text, imagePath); messages.add(u); addBubble(u)
+            val r = ChatMsg(false, "${tool.label}處理中…"); messages.add(r)
+            val bv = addBubble(r); scrollDown()
+            markBusy(true)
+            worker.execute {
+                val res = runCatching { PhotoTools.run(this, tool, imagePath) { st -> main.post { bv.text = st } } }
+                main.post {
+                    res.onSuccess { f ->
+                        messages.remove(r)
+                        val done = ChatMsg(false, "✨ ${tool.label}完成（也存到相簿）", f.absolutePath)
+                        messages.add(done); (bv.parent as? View)?.let { w -> (w.parent as? ViewGroup)?.removeView(w) }; addBubble(done)
+                    }.onFailure { bv.text = "⚠️ ${it.message}"; r.text = bv.text }
+                    markBusy(false); scrollDown(); ChatLog.save(this, messages)
+                }
+            }
+            return
+        }
         // 開始／結束文字冒險
         if (audio == null && image == null) Adventure.command(this, text)?.let { (ai, note) ->
             if (ai == null) {

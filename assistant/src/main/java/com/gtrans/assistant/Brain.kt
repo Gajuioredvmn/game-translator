@@ -129,6 +129,21 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
         runCatching { conv?.cancelProcess() }
     }
 
+    /** LFM 的英文比中文好：中文問題翻成英文 → 用英文回答 → 翻回繁體中文 */
+    private fun lfmTranslated(l: Llama, text: String, onPartial: (String) -> Unit): String {
+        onPartial("（翻譯問題中…）")
+        val en = l.once("Translate the user's message into natural English. Output only the translation, nothing else.", text, 512).trim()
+        if (cancelled) return ""
+        val sysEn = "You are ${Prefs.name(ctx)}, a helpful, friendly personal assistant running offline on the user's phone. " +
+            "Answer clearly and concisely. Current time: " + java.text.SimpleDateFormat("yyyy-MM-dd HH:mm EEEE", java.util.Locale.ENGLISH).format(java.util.Date()) + "."
+        onPartial("（用英文思考中…）")
+        val ansEn = stripThink(l.chat(sysEn, en, false) { p -> onPartial("（用英文思考中…）\n" + stripThink(p)) }).trim()
+        if (cancelled) return ansEn
+        onPartial("（翻成中文中…）")
+        val zh = l.once("把使用者給的英文翻成自然流暢的台灣繁體中文，保留原本的格式（條列、編號）和意思，不要加任何說明。只輸出翻譯。", ansEn, 1536).trim()
+        return stripThink(zh).ifEmpty { ansEn }
+    }
+
     /**
      * 送出一則訊息（可以附圖片、聲音），邊產生邊回呼 onPartial。
      * 回傳完整回答；被中止回傳目前為止的內容。
@@ -141,6 +156,7 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
                 return stripThink(l.chatImage(sys(), text, rgb, w, h) { onPartial(stripThink(it)) }).trim()
             }
             if (audio != null) throw IllegalStateException("這個模型不能聽聲音")
+            if (model == AiModel.LFM8B) return lfmTranslated(l, text, onPartial)
             val think = false
             return stripThink(l.chat(sys(), text, think) { onPartial(stripThink(it)) }).trim()
         }
@@ -301,7 +317,7 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
                 mem.forEach { sb.append("- ").append(it).append('\n') }
             }
             // 太小的模型看不懂操作手機的規則，只會亂下指令，就只聊天
-            if (Prefs.primary(ctx) !in listOf(AiModel.LFM25)) sb.append('\n').append(Actions.GUIDE.trim()).append('\n')
+            if (Prefs.primary(ctx) !in listOf(AiModel.LFM25, AiModel.LFM8B)) sb.append('\n').append(Actions.GUIDE.trim()).append('\n')
             else sb.append("\n你只負責聊天回答問題，不要寫任何 <動作>。\n")
             val recent = ChatLog.load(ctx).takeLast(6)
             if (recent.isNotEmpty()) {
