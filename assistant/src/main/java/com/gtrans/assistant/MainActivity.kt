@@ -280,7 +280,7 @@ class MainActivity : Activity() {
             aiText = ai
         }
         // 調音量：直接做，不用等 AI
-        if (audio == null && image == null && !Adventure.active(this)) Volume.quick(this, text)?.let { r ->
+        if (audio == null && image == null && !Adventure.active(this)) (Volume.quick(this, text) ?: ScreenOff.quick(this, text))?.let { r ->
             val u = ChatMsg(true, text); messages.add(u); addBubble(u)
             val m = ChatMsg(false, r); messages.add(m); addBubble(m)
             scrollDown(); ChatLog.save(this, messages)

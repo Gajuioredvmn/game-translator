@@ -474,3 +474,20 @@ object Volume {
         }
     }
 }
+
+
+/** 叫它關螢幕（像按一下電源鍵：螢幕關掉並鎖定，手機沒有關機，背景喚醒照常在聽） */
+object ScreenOff {
+    private val RX = Regex("黑屏|熄屏|關螢幕|關掉螢幕|螢幕關掉|螢幕關起來|關閉螢幕|鎖屏|鎖螢幕|鎖定螢幕|螢幕鎖起來|把螢幕關")
+
+    fun quick(ctx: Context, text: String): String? {
+        val t = text.replace(Regex("[\\s，。！!？?]"), "")
+        if (t.length > 16 || !RX.containsMatchIn(t)) return null
+        val svc = AutoPlayService.instance ?: return A11y.need(ctx)
+        // 等它把「好」說完再關
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
+        }, 1500)
+        return "📴 好，關螢幕"
+    }
+}

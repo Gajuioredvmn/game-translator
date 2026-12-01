@@ -514,9 +514,9 @@ class WakeService : Service() {
             aiCmd = ai
         }
         // 調音量直接做
-        if (!Adventure.active(this)) Volume.quick(this, cmd)?.let { r ->
+        if (!Adventure.active(this)) (Volume.quick(this, cmd) ?: ScreenOff.quick(this, cmd))?.let { r ->
             runCatching { val log = ChatLog.load(this); log.add(ChatMsg(true, "🎙️ $cmd")); log.add(ChatMsg(false, r)); ChatLog.save(this, log) }
-            say(r.removePrefix("🔊 ")); return
+            say(r.removePrefix("🔊 ").removePrefix("📴 ")); return
         }
         // 常用指令直接做（冒險中不做，免得劇情裡的「打」被當成打電話）
         if (!Adventure.active(this)) QuickIntent.run(this, cmd)?.let { q ->
