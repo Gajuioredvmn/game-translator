@@ -11,13 +11,14 @@ import java.io.File
  * - 「玩遊戲」再打開最近做的遊戲；「不改了」結束修改
  */
 object GameMaker {
-    enum class Kind { MAKE, MODIFY, PLAY, END, INFO }
+    enum class Kind { MAKE, MODIFY, PLAY, END, INFO, HOWTO }
 
     private val MAKE = Regex("(做|寫|製作|設計|弄|開發|生成?|來)(一個|一款|個|款)?.{0,12}(小遊戲|遊戲)|(小遊戲|遊戲).{0,3}(做|寫)(一個|個|一款)")
     private val NOT_MAKE = Regex("文字冒險|冒險|角色扮演|跑團")
     private val MOD = Regex("改|調|加|減|太快|太慢|太難|太簡單|太小|太大|換|變|修|壞|bug|不能|沒反應|錯誤|顏色|音效|聲音|難度|分數|關卡|速度|按鈕|操作|背景|角色|敵人|生命|血", RegexOption.IGNORE_CASE)
     private val NOT_MOD = Regex("提醒|行事曆|鬧鐘|簡訊|LINE|line|電話|打給|音量|螢幕|黑屏|筆記|記住")
     private val PLAY = Regex("^(玩|開|打開|開始玩|再玩|繼續玩|玩一下)(剛剛的|剛才的|那個)?(小遊戲|遊戲|它)?[。！!]?$")
+    private val HOWTO = Regex("怎麼玩|如何玩|怎樣玩|要怎麼玩|玩法|怎麼操作|如何操作|操作方式|遊戲規則")
     private val END = Regex("^(不改了|不用改了|這樣就好|做好了|完成了|結束做遊戲|不做了)[。！!]?$")
 
     private val INFO = Regex("(可以|能|會|能不能|可不可以)(幫我)?(做|寫|製作|設計)(什麼|甚麼|哪些|哪種|那些)?(樣的|種)?(小)?遊戲")
@@ -48,6 +49,7 @@ object GameMaker {
         val now = System.currentTimeMillis()
         if (END.matches(t) && editing) return Kind.END
         if (PLAY.matches(t) && last(ctx) != null) return Kind.PLAY
+        if (HOWTO.containsMatchIn(t) && t.length <= 20 && last(ctx) != null && !Regex("文字冒險|冒險").containsMatchIn(t)) return Kind.HOWTO
         if (NOT_MAKE.containsMatchIn(t)) return null
         if (INFO.containsMatchIn(t)) { talkUntil = now + 300_000; return Kind.INFO }
         if (MAKE.containsMatchIn(t)) { talkUntil = now + 300_000; return Kind.MAKE }
@@ -103,6 +105,8 @@ object GameMaker {
         "Use touchstart/touchmove/touchend with preventDefault, and also support mouse.\n" +
         "- Show the score, a clear game-over screen and a restart button. Simple sound effects with the Web Audio API are welcome.\n" +
         "- All on-screen text in Traditional Chinese (Taiwan). Put a short Chinese game name in <title>.\n" +
+        "- Start with a title screen that explains how to play in Chinese (controls and goal) and a big 開始 button. " +
+        "Also put a one-sentence Chinese how-to-play in <meta name=\"description\" content=\"玩法：...\">.\n" +
         "- Make it a complete, polished game with real depth when asked (levels, enemies, upgrades, menus, saving high scores in localStorage). " +
         "Organize the code cleanly (classes / sections). Make sure there are no bugs: every variable defined, the game loop uses requestAnimationFrame.\n" +
         "- Output ONLY the code inside one ```html code block, no explanation."
@@ -128,11 +132,15 @@ object GameMaker {
         val oldFile = if (modify) last(ctx) else null
         val old = oldFile?.readText()
         val tag = if (modify) "🛠️ 改遊戲中…" else "🎮 寫遊戲中…"
-        fun gen(user: String, maxTok: Int): String {
+        // 先替模型寫好開頭，不讓它長篇思考、直接寫程式
+        val special = if (m == AiModel.GPTOSS) "<|channel|>final<|message|>" else ""
+        val codeHead = "```html\n<!DOCTYPE html>\n<html lang=\"zh-Hant\">\n<head>\n<meta charset=\"utf-8\">\n" +
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,user-scalable=no\">\n<title>"
+        fun gen(user: String, maxTok: Int, head: String = codeHead): String {
             onStage(tag)
             running = l
             try {
-                return clean(l.write(sys, user, maxTok, 0.4f) { p ->
+                return clean(l.write(sys, user, maxTok, 0.4f, special, head) { p ->
                     val code = clean(p)
                     onStage(if (code.isBlank()) "🤔 先想想怎麼做…" else "$tag 已寫 ${code.count { it == '\n' }} 行（${m.label.substringBefore('（')}，大遊戲要十幾分鐘）")
                 })
@@ -142,7 +150,7 @@ object GameMaker {
         if (old != null) {
             // 改遊戲：只寫要改的地方（快很多，遊戲再大也改得動）
             val out = runCatching { gen("Here is the current game file:\n```html\n$old\n```\n\nThe player asks for this change (in Chinese): $request\n" +
-                "Apply the change and fix any bugs you notice.\n$PATCH_RULES", 6000) }.getOrNull()
+                "Apply the change and fix any bugs you notice.\n$PATCH_RULES", 6000, "<<<<<<< SEARCH\n") }.getOrNull()
             html = out?.let { applyPatches(old, it) }
             // 改不上去：遊戲不大的話整個重寫
             if (html == null && old.length < 14000) html = extract(gen("Here is the current game:\n```html\n$old\n```\n\nThe player asks for this change (in Chinese): $request\n" +
@@ -179,15 +187,31 @@ object GameMaker {
         return if (ok > 0 && cur.contains("<script", true)) cur else null
     }
 
-    /** 從模型的回答抓出 HTML */
+    /** 從模型的回答抓出 HTML；沒寫完、不像程式就回傳 null */
     private fun extract(s: String): String? {
-        Regex("```(?:html)?\\s*\\n([\\s\\S]*?)```", RegexOption.IGNORE_CASE).findAll(s).map { it.groupValues[1] }
-            .lastOrNull { it.contains("<script", true) }?.let { return it.trim() }
         val a = Regex("<!DOCTYPE html|<html", RegexOption.IGNORE_CASE).find(s)?.range?.first ?: return null
-        val e = s.lastIndexOf("</html>", ignoreCase = true)
-        val c = if (e > a) s.substring(a, e + 7) else s.substring(a)
-        return c.trim().takeIf { it.contains("<script", true) && (e > a || it.contains("</script>", true)) }
+        var c = s.substring(a)
+        val e = c.indexOf("</html>", ignoreCase = true)
+        c = if (e >= 0) c.substring(0, e + 7) else c.substringBefore("```")
+        c = c.trim()
+        // 一定要有完整的程式區塊
+        if (!c.contains("<script", true) || !c.contains("</script>", true)) return null
+        if (e < 0) { if (!c.contains("</body>", true)) c += "\n</body>"; c += "\n</html>" }
+        return c
     }
 
     fun titleOf(f: File) = f.name.substringBeforeLast('_')
+
+    /** 遊戲裡寫的玩法（<meta name="description">） */
+    fun howTo(f: File?): String {
+        val html = runCatching { f?.readText() }.getOrNull() ?: return ""
+        return Regex("<meta\\s+name=[\"']description[\"']\\s+content=[\"']([^\"']*)[\"']", RegexOption.IGNORE_CASE).find(html)?.groupValues?.get(1)?.trim() ?: ""
+    }
+
+    /** 給聊天顯示：怎麼玩 */
+    fun howToText(f: File?): String {
+        val h = howTo(f)
+        return "🎮 「${f?.let { titleOf(it) } ?: "遊戲"}」" + (if (h.isNotEmpty()) "\n$h" else "：操作方式寫在遊戲開始畫面上。") +
+            "\n點這裡開始玩（或說「玩遊戲」）"
+    }
 }

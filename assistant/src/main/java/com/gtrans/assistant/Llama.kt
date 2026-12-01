@@ -109,7 +109,19 @@ class Llama private constructor(private var handle: Long, private val style: Str
 
     /** 長篇寫作（例如寫遊戲程式）：不影響聊天紀錄，可以看到寫的進度 */
     fun write(system: String, user: String, maxTokens: Int, temp: Float, onPartial: (String) -> Unit): String =
-        run(listOf(Msg("system", system), Msg("user", user)), maxTokens, temp, false, onPartial) ?: throw IllegalStateException("內容太長")
+        write(system, user, maxTokens, temp, "", "", onPartial)
+
+    /**
+     * 長篇寫作，並且先替模型寫好回答的開頭（prefill）：
+     * special 是模型專用的格式符號（例如 GPT-OSS 跳過思考直接回答），shown 是看得到的開頭（例如 ```html）。
+     * 這樣模型不會先長篇思考，直接接著寫。回傳 = shown + 模型寫的
+     */
+    fun write(system: String, user: String, maxTokens: Int, temp: Float, special: String, shown: String, onPartial: (String) -> Unit): String {
+        val prompt = (format(listOf(Msg("system", system), Msg("user", user)), false) + special + shown).toByteArray(Charsets.UTF_8)
+        val out = LlamaJni.nativeGenerate(handle, prompt, maxTokens, temp, stops, TextCallback { onPartial(shown + decode(it)) })
+            ?: throw IllegalStateException("內容太長")
+        return shown + decode(out)
+    }
 
     /** 不影響聊天紀錄的一次問答 */
     fun once(system: String, user: String, maxTokens: Int = 256): String =

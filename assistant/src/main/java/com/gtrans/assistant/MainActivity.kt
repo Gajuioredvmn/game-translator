@@ -359,6 +359,12 @@ class MainActivity : Activity() {
                     val r = ChatMsg(false, "🎮 打開「${GameMaker.last(this)?.let { GameMaker.titleOf(it) }}」"); messages.add(r); addBubble(r)
                     GameMaker.play(this)
                 }
+                GameMaker.Kind.HOWTO -> {
+                    val f = GameMaker.last(this)
+                    val r = ChatMsg(false, GameMaker.howToText(f)); messages.add(r)
+                    addBubble(r).setOnClickListener { GameMaker.play(this, f) }
+                    if (convMode) speaker.say(GameMaker.howTo(f).ifEmpty { "操作方式寫在遊戲開始畫面上" }) { listenAgain() }
+                }
                 GameMaker.Kind.INFO -> {
                     val r = ChatMsg(false, GameMaker.INFO_TEXT); messages.add(r); addBubble(r)
                     if (convMode) speaker.say("可以，直接說幫我做一個打磚塊，我就開始做。") { listenAgain() }
@@ -377,6 +383,7 @@ class MainActivity : Activity() {
                         main.post {
                             res.onSuccess { f ->
                                 r.text = "🎮 「${GameMaker.titleOf(f)}」${if (modify) "改好了" else "做好了"}！點這裡開始玩\n" +
+                                    GameMaker.howTo(f).let { if (it.isNotEmpty()) "$it\n" else "" } +
                                     "想調整就直接說，例如「球太快」「加音效」「難一點」；說「不改了」結束修改。"
                                 bv.text = r.text
                                 bv.setOnClickListener { GameMaker.play(this, f) }
