@@ -361,7 +361,16 @@ class AutoPlayService : AccessibilityService() {
 
     // ---------- 代為操控用 ----------
 
-    fun currentPackage(): String? = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull() ?: currentPkg
+    fun currentPackage(): String? = runCatching { appRoot()?.packageName?.toString() }.getOrNull() ?: currentPkg
+
+    /** 最上層的 App 畫面（不要讀到下拉通知列、輸入法或我們自己的浮動視窗） */
+    fun appRoot(): android.view.accessibility.AccessibilityNodeInfo? = runCatching {
+        val apps = windows.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+        (apps.firstOrNull { it.isActive || it.isFocused } ?: apps.maxByOrNull { it.layer })?.root
+    }.getOrNull() ?: runCatching { rootInActiveWindow }.getOrNull()
+
+    /** 收起下拉的通知列／快速設定 */
+    fun closeShade() { performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE) }
 
     fun appLabel(pkg: String?): String {
         if (pkg == null) return "（不明）"
@@ -390,7 +399,7 @@ class AutoPlayService : AccessibilityService() {
 
     /** 把畫面整理成「編號＋元件」的清單給 AI 看 */
     fun readScreen(): Agent.Screen {
-        val root = runCatching { rootInActiveWindow }.getOrNull()
+        val root = appRoot()
             ?: return Agent.Screen("", emptyMap(), emptyMap())
         val lines = StringBuilder()
         val nodes = HashMap<Int, AccessibilityNodeInfo>()
@@ -458,7 +467,7 @@ class AutoPlayService : AccessibilityService() {
     /** 找畫面上文字或說明符合的元件（回傳可以點的那一層） */
     /** self = true：回傳字本身那個節點（點它的位置，不會點到旁邊的按鈕） */
     fun findNode(pattern: Regex, exclude: AccessibilityNodeInfo? = null, self: Boolean = false): AccessibilityNodeInfo? {
-        val root = runCatching { rootInActiveWindow }.getOrNull() ?: return null
+        val root = appRoot() ?: return null
         var hit: AccessibilityNodeInfo? = null
         fun walk(n: AccessibilityNodeInfo) {
             if (hit != null || !n.isVisibleToUser) return
@@ -478,7 +487,7 @@ class AutoPlayService : AccessibilityService() {
 
     /** 目前畫面上可以輸入的框 */
     fun findEditable(): AccessibilityNodeInfo? {
-        val root = runCatching { rootInActiveWindow }.getOrNull() ?: return null
+        val root = appRoot() ?: return null
         root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }?.let { return it }
         var hit: AccessibilityNodeInfo? = null
         fun walk(n: AccessibilityNodeInfo) {
@@ -515,7 +524,7 @@ class AutoPlayService : AccessibilityService() {
             }
             for (i in 0 until n.childCount) n.getChild(i)?.let { find(it) }
         }
-        runCatching { rootInActiveWindow }.getOrNull()?.let { find(it) }
+        appRoot()?.let { find(it) }
         val ok = best?.performAction(
             if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) ?: false
         if (!ok) {

@@ -77,6 +77,7 @@ object QuickIntent {
     /** 回傳結果文字；回傳 null 代表固定步驟走不下去 */
     private fun lineCall(ctx: Context, svc: AutoPlayService, name: String): String? {
         step(svc, "打開 LINE")
+        svc.closeShade()
         // 從頭開 LINE（不要停在上次的聊天室或別的畫面）
         val launch = ctx.packageManager.getLaunchIntentForPackage("jp.naver.line.android")
         if (launch != null) main.post {
