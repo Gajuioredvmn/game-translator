@@ -65,6 +65,8 @@ bool decode_tokens(Session *s, const std::vector<llama_token> &toks, size_t from
 // 產生文字直到停止詞／結束；回傳產生的內容
 std::string sample_loop(JNIEnv *env, Session *s, jint max_tokens, jfloat temp, jobjectArray stops, jobject cb) {
     llama_sampler *smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
+    // 避免玩久了一直重複同樣的字句（越玩越亂）
+    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(256, 1.12f, 0.0f, 0.0f));
     if (temp <= 0.01f) {
         llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
     } else {

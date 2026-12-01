@@ -267,6 +267,16 @@ class MainActivity : Activity() {
             Toast.makeText(this, if (loading) "模型載入中，請稍等" else "請先到「設定」下載模型", Toast.LENGTH_SHORT).show()
             return
         }
+        // 冒險卡住時，「結束冒險」一定要能用
+        if (busy && Adventure.active(this) && audio == null && image == null) Adventure.command(this, text)?.let { (ai, note) ->
+            if (ai == null) {
+                brain?.cancel(); markBusy(false)
+                val u = ChatMsg(true, text); messages.add(u); addBubble(u)
+                val r = ChatMsg(false, note); messages.add(r); addBubble(r)
+                scrollDown(); ChatLog.save(this, messages)
+                return
+            }
+        }
         if (busy) return
         speaker.stop()
         var aiText = text
@@ -451,6 +461,9 @@ class MainActivity : Activity() {
             .setMessage("清掉畫面上的對話，開始新的對話？（記憶和筆記會保留）")
             .setPositiveButton("新對話") { _, _ ->
                 if (busy) brain?.cancel()
+                // 新對話也一併結束文字冒險
+                if (Adventure.active(this)) Adventure.command(this, "結束冒險")
+                Adventure.cancel()
                 messages.clear()
                 chatList.removeAllViews()
                 ChatLog.clear(this)
