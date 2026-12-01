@@ -971,7 +971,7 @@ class MainActivity : Activity() {
             }
         })
         note(col, if (Prefs.dualActive(this)) "✅ 自動切換模型啟用中：平常用 E4B（最快）；寫程式、數學、邏輯自動換 GPT-OSS；其他難題（「認真想」「仔細分析」或很長的問題）自動換 Gemma 26B（沒有就用 12B）。現在可用：${Prefs.smartNames(this)}。第一次換要載入約半分鐘。"
-            else "主要模型選 E4B，再下載 Gemma 26B、GPT-OSS 或 12B 其中之一，就會自動切換：平常快、難題聰明。
+            else "主要模型選 E4B，再下載 Gemma 26B、GPT-OSS 或 12B 其中之一，就會自動切換：平常快、難題聰明。")
         run {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             row.addView(TextView(this).apply { text = "文字冒險主持："; textSize = 14f })
