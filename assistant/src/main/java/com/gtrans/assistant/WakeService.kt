@@ -125,6 +125,7 @@ class WakeService : Service() {
     }
 
     override fun onDestroy() {
+        Thread { Ear.stop() }.start()
         instance = null
         main.removeCallbacksAndMessages(null)
         ring?.stop()
@@ -169,6 +170,8 @@ class WakeService : Service() {
         .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
 
     private fun setupRecognizer() {
+        // 用內建 Whisper 就不需要手機的語音服務
+        if (Ear.enabled(this)) { listenLater(300); return }
         if (!Recog.available(this)) {
             updateNote("這支手機沒有語音辨識，無法用語音")
             return
@@ -203,40 +206,7 @@ class WakeService : Service() {
                 val end = if (speechEnd > speechStart) speechEnd else android.os.SystemClock.uptimeMillis()
                 val audio = ring?.slice(speechStart, end)
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                if (norm(text).isEmpty()) {
-                    if (++emptyStreak >= 5 && !everHeard && switchToStandard()) return
-                    listenLater(100); return
-                }
-                emptyStreak = 0
-                everHeard = true
-                status("聽到：$text")
-                // 回答「不要」誰說都算（取消不會有危險）
-                val denyOnly = mode == Mode.YESNO && Regex(DENY).containsMatchIn(norm(text))
-                if (lockActive() && !denyOnly) {
-                    // 聲紋鎖：不是你的聲音就不理（判斷不了也不理，安全第一）
-                    if (audio != null && RingRecorder.isSilent(audio)) {
-                        updateNote("系統不讓 App 同時錄音，聲紋鎖無法判斷；請到設定關閉「只聽我的聲音」")
-                        listenLater(100); return
-                    }
-                    val score = if (audio == null) -1f else runCatching { VoicePrint.score(this@WakeService, audio) }.getOrDefault(-1f)
-                    // 確認的時候稍微放寬一點（「好」這種短句比較難比對）
-                    val need = Prefs.voiceThreshold(this@WakeService) - (if (mode == Mode.YESNO) 0.08f else 0f)
-                    if (score < need) {
-                        Log.i(TAG, "voice rejected score=$score")
-                        if (mode == Mode.YESNO) {
-                            status("聲紋鎖：聽不出是你（${if (score < 0) "太短" else "%.2f".format(score)}）")
-                            say(if (score < 0) "太短了聽不出是不是你，請說長一點，例如「好，可以打」，或直接點允許"
-                                else "聽不出是你的聲音，請再說一次「好，可以打」，或直接點允許")
-                            return
-                        }
-                        if (mode == Mode.WAKE && findName(norm(text), norm(Prefs.name(this@WakeService))) >= 0) {
-                            updateNote(if (score < 0) "聽不清楚是不是你，沒有動作" else "不是主人的聲音，沒有動作")
-                        }
-                        listenLater(100)
-                        return
-                    }
-                }
-                onHeard(text)
+                gotResult(text, audio, fromEar = false)
             }
 
             override fun onError(error: Int) {
@@ -289,12 +259,53 @@ class WakeService : Service() {
         listenLater(300)
     }
 
+    /** 辨識出一句話（Google 語音服務或內建 Whisper 都走這裡） */
+    private fun gotResult(text: String, audio: ByteArray?, fromEar: Boolean) {
+        listening = false
+        if (norm(text).isEmpty()) {
+            if (!fromEar && ++emptyStreak >= 5 && !everHeard && switchToStandard()) return
+            listenLater(100); return
+        }
+        emptyStreak = 0
+        everHeard = true
+        status("聽到：$text")
+        // 回答「不要」誰說都算（取消不會有危險）
+        val denyOnly = mode == Mode.YESNO && Regex(DENY).containsMatchIn(norm(text))
+        if (lockActive() && !denyOnly) {
+            // 聲紋鎖：不是你的聲音就不理（判斷不了也不理，安全第一）
+            if (!fromEar && audio != null && RingRecorder.isSilent(audio)) {
+                updateNote("系統不讓 App 同時錄音，聲紋鎖無法判斷；請到設定關閉「只聽我的聲音」")
+                listenLater(100); return
+            }
+            val score = if (audio == null) -1f else runCatching { VoicePrint.score(this@WakeService, audio) }.getOrDefault(-1f)
+            // 確認的時候稍微放寬一點（「好」這種短句比較難比對）
+            val need = Prefs.voiceThreshold(this@WakeService) - (if (mode == Mode.YESNO) 0.08f else 0f)
+            if (score < need) {
+                Log.i(TAG, "voice rejected score=$score")
+                if (mode == Mode.YESNO) {
+                    status("聲紋鎖：聽不出是你（${if (score < 0) "太短" else "%.2f".format(score)}）")
+                    say(if (score < 0) "太短了聽不出是不是你，請說長一點，例如「好，可以打」，或直接點允許"
+                        else "聽不出是你的聲音，請再說一次「好，可以打」，或直接點允許")
+                    return
+                }
+                if (mode == Mode.WAKE && findName(norm(text), norm(Prefs.name(this@WakeService))) >= 0) {
+                    updateNote(if (score < 0) "聽不清楚是不是你，沒有動作" else "不是主人的聲音，沒有動作")
+                }
+                listenLater(100)
+                return
+            }
+        }
+        onHeard(text)
+    }
+
     private fun listenLater(ms: Long) {
         main.removeCallbacksAndMessages(LISTEN)
         main.postAtTime({ listen() }, LISTEN, android.os.SystemClock.uptimeMillis() + ms)
     }
 
     private fun listen() {
+        if (Ear.enabled(this)) { earListen(); return }
+        if (Ear.isRunning()) Ear.stop()
         val r = recognizer ?: return
         if (listening || paused || micHeld) return
         // 通話中麥克風給電話用，先不聽
@@ -317,7 +328,58 @@ class WakeService : Service() {
         }
     }
 
+    /** 內建 Whisper：麥克風一直開著，只是「要不要收」 */
+    private fun earListen() {
+        if (listening || paused || micHeld) return
+        val am = getSystemService(android.media.AudioManager::class.java)
+        if (am != null && (am.mode == android.media.AudioManager.MODE_IN_CALL || am.mode == android.media.AudioManager.MODE_IN_COMMUNICATION)) {
+            if (Ear.isRunning()) Ear.stop()
+            listenLater(3000)
+            return
+        }
+        if (ring != null) { ring?.stop(); ring = null }
+        listening = true
+        heardSound = false
+        status(when {
+            mode == Mode.YESNO -> "❓ 在聽，請說「好」或「不要」"
+            conversing -> "👂 在聽，直接說話（內建辨識）"
+            else -> "👂 等你叫「${Prefs.name(this)}」（內建辨識）"
+        })
+        if (!Ear.isRunning()) {
+            Ear.start(this,
+                onSpeech = { main.post { heardSound = true; status("🗣️ 聽到聲音…") } },
+                onText = { text, pcm -> main.post {
+                    if (!listening) return@post
+                    Ear.accepting = false
+                    if (conversing && System.currentTimeMillis() > convIdleDeadline) { endConversation(speak = true) }
+                    if (mode == Mode.YESNO && System.currentTimeMillis() > commandDeadline) { finishYesNo(false); return@post }
+                    gotResult(text, pcm, fromEar = true)
+                } },
+                onError = { msg -> main.post {
+                    listening = false
+                    status("⚠️ 內建辨識出錯：${msg.take(60)}，改用手機的語音辨識")
+                    VoicePrefs.setAsr(this, "google")
+                    if (recognizer == null) setupRecognizer() else listenLater(500)
+                } })
+        }
+        Ear.accepting = true
+        main.removeCallbacks(earTick); main.postDelayed(earTick, 3000)
+    }
+
+    /** 內建辨識沒有「逾時」事件：自己定時檢查對話、確認是不是該結束 */
+    private val earTick: Runnable = object : Runnable {
+        override fun run() {
+            if (!Ear.isRunning()) return
+            val now = System.currentTimeMillis()
+            if (conversing && now > convIdleDeadline) endConversation(speak = true)
+            if (!conversing && mode == Mode.COMMAND && now > commandDeadline) mode = Mode.WAKE
+            if (mode == Mode.YESNO && now > commandDeadline) finishYesNo(false)
+            main.postDelayed(this, 3000)
+        }
+    }
+
     private fun pause() {
+        Ear.accepting = false
         paused = true
         main.removeCallbacksAndMessages(LISTEN)
         if (listening) runCatching { recognizer?.cancel() }
@@ -338,6 +400,7 @@ class WakeService : Service() {
     /** App 裡要錄音時先讓出麥克風 */
     /** App 那邊換了辨識方式：這邊也重建 */
     fun recreateRecognizer() = main.post {
+        if (Ear.isRunning()) Ear.stop()
         runCatching { recognizer?.destroy() }
         recognizer = null
         listening = false
@@ -347,6 +410,7 @@ class WakeService : Service() {
     fun holdMic(hold: Boolean) = main.post {
         micHeld = hold
         if (hold) {
+            if (Ear.isRunning()) { Ear.stop(); listening = false }
             if (listening) runCatching { recognizer?.cancel() }
             listening = false
             ring?.stop(); ring = null

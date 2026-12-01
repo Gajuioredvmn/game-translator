@@ -86,5 +86,7 @@ dependencies {
     // 聲紋辨識（pyannote 模型）
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
     // 生圖（Stable Diffusion 1.5，手機 GPU）
+    // 解開 sherpa-onnx 的 .tar.bz2 模型包
+    implementation("org.apache.commons:commons-compress:1.27.1")
     implementation("com.google.mediapipe:tasks-vision-image-generator:0.10.26.1")
 }

@@ -7,3 +7,6 @@ local.properties
 assistant/build/
 assistant/src/main/jniLibs/
 assistant/src/main/assets/qnnlibs/
+assistant/src/main/java/com/k2fsa/
+assistant/src/main/assets/silero_vad.onnx
+assistant/src/main/assets/opencc_*.txt

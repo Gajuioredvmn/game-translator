@@ -79,6 +79,9 @@ class Recorder {
 
 /** 把回答唸出來（手機內建的離線語音）。可以一句一句接著唸。 */
 class Speaker(ctx: Context) {
+    private val appCtx = ctx.applicationContext
+    /** Kokoro AI 語音一句一句依序產生、播放 */
+    private val kokoroExec = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var ready = false
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private var pendingCount = 0
@@ -122,7 +125,23 @@ class Speaker(ctx: Context) {
     fun enqueue(text: String, last: Boolean = false, onDone: (() -> Unit)? = null) = main.post {
         if (last) { finalQueued = true; finalCb = onDone }
         val c = clean(text)
-        if (ready && c.isNotEmpty()) {
+        if (c.isNotEmpty() && Kokoro.enabled(appCtx)) {
+            pendingCount++
+            val g = gen
+            val kg = Kokoro.playGen
+            kokoroExec.execute {
+                val ok = Kokoro.speakBlocking(appCtx, c, kg)
+                main.post {
+                    if (g != gen) return@post
+                    if (!ok && ready) {
+                        // AI 語音出問題：這句改用手機內建的聲音
+                        if (!langSet) { tts.language = Locale.TAIWAN; langSet = true }
+                        if (tts.speak(c, TextToSpeech.QUEUE_ADD, null, "g$gen-${System.nanoTime()}") == TextToSpeech.SUCCESS) return@post
+                    }
+                    pendingCount--; check()
+                }
+            }
+        } else if (ready && c.isNotEmpty()) {
             if (!langSet) { tts.language = Locale.TAIWAN; langSet = true }
             pendingCount++
             val r = tts.speak(c, TextToSpeech.QUEUE_ADD, null, "g$gen-${System.nanoTime()}")
@@ -145,6 +164,7 @@ class Speaker(ctx: Context) {
 
     private fun stopNow(notify: Boolean = true) {
         runCatching { tts.stop() }
+        Kokoro.stopPlayback()
         gen++
         pendingCount = 0
         val cb = finalCb

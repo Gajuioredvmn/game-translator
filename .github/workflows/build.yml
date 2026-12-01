@@ -34,6 +34,20 @@ jobs:
           done
           ls -la assistant/src/main/jniLibs/arm64-v8a assistant/src/main/assets/qnnlibs
 
+      - name: Fetch sherpa-onnx (offline speech) and OpenCC tables
+        run: |
+          curl -sfL -o /tmp/sherpa.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-android-static-link-onnxruntime.tar.bz2
+          mkdir -p /tmp/shx && tar xjf /tmp/sherpa.tar.bz2 -C /tmp/shx
+          cp $(find /tmp/shx -path "*arm64-v8a*" -name libsherpa-onnx-jni.so | head -1) assistant/src/main/jniLibs/arm64-v8a/
+          git clone -q --depth 1 --branch v2.0.3 https://github.com/k2-fsa/sherpa-onnx /tmp/sherpa-src
+          mkdir -p assistant/src/main/java/com/k2fsa/sherpa/onnx
+          cp /tmp/sherpa-src/sherpa-onnx/kotlin-api/*.kt assistant/src/main/java/com/k2fsa/sherpa/onnx/
+          mkdir -p assistant/src/main/assets
+          curl -sfL -o assistant/src/main/assets/silero_vad.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad_v5.onnx
+          curl -sfL -o assistant/src/main/assets/opencc_st.txt https://raw.githubusercontent.com/BYVoid/OpenCC/master/data/dictionary/STCharacters.txt
+          curl -sfL -o assistant/src/main/assets/opencc_ts.txt https://raw.githubusercontent.com/BYVoid/OpenCC/master/data/dictionary/TSCharacters.txt
+          ls -la assistant/src/main/jniLibs/arm64-v8a assistant/src/main/assets
+
       - name: Build
         run: gradle :app:assembleRelease :assistant:assembleRelease --stacktrace
 

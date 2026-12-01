@@ -262,7 +262,7 @@ class MainActivity : Activity() {
                         messages.remove(r)
                         val done = ChatMsg(false, "✨ ${tool.label}完成（也存到相簿）", f.absolutePath)
                         messages.add(done); (bv.parent as? View)?.let { w -> (w.parent as? ViewGroup)?.removeView(w) }; addBubble(done)
-                    }.onFailure { bv.text = "⚠️ ${it.message}"; r.text = bv.text }
+                    }.onFailure { bv.text = "⚠️ ${it.message}"; r.text = bv.text.toString() }
                     markBusy(false); scrollDown(); ChatLog.save(this, messages)
                 }
             }
@@ -798,6 +798,11 @@ class MainActivity : Activity() {
                     else -> "準備下載…"
                 }
             }
+            for ((pk, tv) in sherpaTexts) {
+                val sp2 = SherpaPacks.poll(this@MainActivity, pk)
+                if (sp2 != null) { tv.text = sp2; any = true }
+                else if (SherpaPacks.isReady(this@MainActivity, pk)) finished = true
+            }
             for ((st, tv) in npuTexts) {
                 val np = NpuDream.poll(this@MainActivity, st)
                 if (np != null) { tv.text = np; any = true }
@@ -821,6 +826,7 @@ class MainActivity : Activity() {
     private val dlTexts = HashMap<AiModel, TextView>()
     private var sdText: TextView? = null
     private val npuTexts = HashMap<NpuDream.Style, TextView>()
+    private val sherpaTexts = HashMap<SherpaPacks.Pack, TextView>()
     private var downloadingShown = false
 
     private fun section(parent: LinearLayout, name: String) {
@@ -1147,6 +1153,70 @@ class MainActivity : Activity() {
                 }
             }
         })
+
+        // ---- 內建語音引擎 ----
+        section(col, "語音引擎（聽和說）")
+        note(col, "可以改用 App 自己的離線語音模型：聽得比較穩（不靠 Google 語音服務），說話聲音更自然。都要先下載。")
+        sherpaTexts.clear()
+        for (pk in SherpaPacks.Pack.entries) {
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; background = round(Color.WHITE, 12); setPadding(dp(12), dp(10), dp(12), dp(6))
+            }
+            col.addView(box, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+            box.addView(TextView(this).apply { text = "${pk.label}　${pk.size}"; textSize = 14f; setTextColor(0xFF1C2433.toInt()) })
+            val tv = TextView(this).apply { textSize = 13f; setTextColor(ACCENT_DARK) }
+            box.addView(tv)
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
+            box.addView(row)
+            fun small(t: String, color: Int = ACCENT_DARK, onClick: () -> Unit) = row.addView(TextView(this).apply {
+                text = t; textSize = 14f; setTextColor(color); setPadding(dp(12), dp(8), dp(4), dp(6)); setOnClickListener { onClick() }
+            })
+            val p = SherpaPacks.poll(this, pk)
+            when {
+                SherpaPacks.isReady(this, pk) -> {
+                    val inUse = if (pk == SherpaPacks.Pack.KOKORO) VoicePrefs.kokoro(this) else VoicePrefs.asr(this) == pk.id
+                    tv.text = if (inUse) "✅ 使用中" else "已下載，沒在用"
+                    if (!inUse) small("改用這個") {
+                        if (pk == SherpaPacks.Pack.KOKORO) VoicePrefs.setKokoro(this, true) else VoicePrefs.setAsr(this, pk.id)
+                        WakeService.instance?.recreateRecognizer(); showSettings()
+                    } else small("停用", 0xFF888888.toInt()) {
+                        if (pk == SherpaPacks.Pack.KOKORO) VoicePrefs.setKokoro(this, false) else VoicePrefs.setAsr(this, "google")
+                        WakeService.instance?.recreateRecognizer(); showSettings()
+                    }
+                    small("刪除", 0xFFD9534F.toInt()) {
+                        if (pk == SherpaPacks.Pack.KOKORO) VoicePrefs.setKokoro(this, false) else if (VoicePrefs.asr(this) == pk.id) VoicePrefs.setAsr(this, "google")
+                        WakeService.instance?.recreateRecognizer()
+                        worker.execute { SherpaPacks.delete(this, pk); main.post { showSettings() } }
+                    }
+                }
+                p != null && !p.startsWith("下載失敗") -> { tv.text = p; sherpaTexts[pk] = tv; downloadingShown = true }
+                else -> {
+                    tv.text = p ?: "尚未下載"
+                    small("下載") { SherpaPacks.start(this, pk); downloadingShown = true; main.postDelayed({ showSettings() }, 800) }
+                }
+            }
+        }
+        if (SherpaPacks.isReady(this, SherpaPacks.Pack.KOKORO)) {
+            val sid = VoicePrefs.voice(this)
+            val kind = if (sid <= 57) "女聲 ${sid - 2}" else "男聲 ${sid - 57}"
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            row.addView(TextView(this).apply { text = "AI 聲音：$kind"; textSize = 14f }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            fun btn(t: String, onClick: () -> Unit) = row.addView(TextView(this).apply {
+                text = t; textSize = 15f; setTextColor(ACCENT_DARK); setPadding(dp(12), dp(8), dp(12), dp(8))
+                background = round(0xFFE6F4F1.toInt(), 14); setOnClickListener { onClick() }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
+            fun preview() {
+                val was = VoicePrefs.kokoro(this)
+                VoicePrefs.setKokoro(this, true)
+                speaker.say("你好，我是${Prefs.name(this)}，這是我現在的聲音。") { VoicePrefs.setKokoro(this, was) }
+            }
+            btn("◀") { VoicePrefs.setVoice(this, if (sid <= 3) 102 else sid - 1); showSettings(); preview() }
+            btn("▶") { VoicePrefs.setVoice(this, if (sid >= 102) 3 else sid + 1); showSettings(); preview() }
+            btn("男／女") { VoicePrefs.setVoice(this, if (sid <= 57) 58 else 3); showSettings(); preview() }
+            btn("試聽") { preview() }
+            col.addView(row)
+            note(col, "共 55 種女聲、45 種男聲，按 ◀ ▶ 換一個聽聽看。")
+        }
 
         // ---- 聲紋 ----
         section(col, "只聽我的聲音（聲紋）")
