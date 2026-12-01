@@ -48,16 +48,6 @@ jobs:
           curl -sfL --retry 4 --retry-all-errors -o assistant/src/main/assets/opencc_ts.txt https://raw.githubusercontent.com/BYVoid/OpenCC/master/data/dictionary/TSCharacters.txt
           ls -la assistant/src/main/jniLibs/arm64-v8a assistant/src/main/assets
 
-      - name: Fetch codec.cpp (BreezyVoice TTS runtime)
-        run: |
-          curl -sfL --retry 4 --retry-all-errors -o /tmp/codec.tgz https://github.com/mybigday/codec.cpp/releases/download/v0.1.0/codec-v0.1.0-bin-android-arm64-vulkan.tar.gz
-          mkdir -p /tmp/codecx && tar xzf /tmp/codec.tgz -C /tmp/codecx
-          D=$(find /tmp/codecx -maxdepth 1 -mindepth 1 -type d | head -1)
-          cp $D/bin/tts-cli assistant/src/main/jniLibs/arm64-v8a/libtts_cli.so
-          cp $D/lib/*.so assistant/src/main/jniLibs/arm64-v8a/
-          readelf -d $D/bin/tts-cli | grep -E "NEEDED|RUNPATH" || true
-          ls -la assistant/src/main/jniLibs/arm64-v8a
-
       - name: Build
         run: gradle :app:assembleRelease :assistant:assembleRelease --stacktrace
 

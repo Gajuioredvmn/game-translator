@@ -19,6 +19,8 @@ set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 set(GGML_LLAMAFILE ON CACHE BOOL "" FORCE)
 # Snapdragon 8 Elite 支援 dotprod / i8mm / fp16 指令，量化模型會快很多
+# ARM 官方 KleidiAI 加速矩陣運算（讀題目、Q4_0/Q8_0 模型更快）
+set(GGML_CPU_KLEIDIAI ON CACHE BOOL "" FORCE)
 set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod+i8mm+fp16" CACHE STRING "" FORCE)
 
 FetchContent_Declare(

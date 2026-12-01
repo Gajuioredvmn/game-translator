@@ -469,7 +469,8 @@ object Breezy {
     private const val TAG = "Breezy"
     private const val EXE = "libtts_cli.so"
 
-    fun enabled(ctx: Context) = VoicePrefs.breezy(ctx) && SherpaPacks.isReady(ctx, SherpaPacks.Pack.BREEZY) && exe(ctx).exists()
+    /** 已移除（底子是阿里 CosyVoice），永遠不用 */
+    fun enabled(ctx: Context) = false
     private fun exe(ctx: Context) = File(ctx.applicationInfo.nativeLibraryDir, EXE)
     private fun lm(ctx: Context) = SherpaPacks.find(SherpaPacks.dir(ctx, SherpaPacks.Pack.BREEZY)) { it.startsWith("breezyvoice-lm") }
     private fun codec(ctx: Context) = SherpaPacks.find(SherpaPacks.dir(ctx, SherpaPacks.Pack.BREEZY)) { it.startsWith("breezyvoice-codec") }

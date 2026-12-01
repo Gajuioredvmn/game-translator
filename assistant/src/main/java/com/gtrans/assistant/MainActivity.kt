@@ -1203,7 +1203,7 @@ class MainActivity : Activity() {
         section(col, "語音引擎（聽和說）")
         note(col, "可以改用 App 自己的離線語音模型：聽得比較穩（不靠 Google 語音服務），說話聲音更自然。都要先下載。")
         sherpaTexts.clear()
-        for (pk in SherpaPacks.Pack.entries) {
+        for (pk in SherpaPacks.Pack.entries.filter { it != SherpaPacks.Pack.BREEZY }) {
             val box = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL; background = round(Color.WHITE, 12); setPadding(dp(12), dp(10), dp(12), dp(6))
             }

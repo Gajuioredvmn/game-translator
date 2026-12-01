@@ -133,6 +133,7 @@ enum class AiModel(
         fun cleanupRemoved(ctx: Context) {
             val d = dir(ctx)
             for (n in REMOVED_FILES) { File(d, n).delete(); File(d, "$n.part").delete() }
+            File(d, "sherpa_breezyvoice").deleteRecursively() // BreezyVoice（底子是阿里 CosyVoice）
         }
 
         fun dir(ctx: Context): File =
