@@ -5,4 +5,4 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: |
-          for r in LatitudeGames/Muse-12B-GGUF LatitudeGames/Harbinger-24B-GGUF; do echo "== $r"; curl -s "https://huggingface.co/api/models/$r/tree/main" | python3 -c "import json,sys;[print(f['path'],f.get('size')) for f in json.load(sys.stdin) if isinstance(f,dict)]"; done
+          for r in unsloth/gemma-4-26B-A4B-it-GGUF ggml-org/gpt-oss-20b-GGUF; do echo "== $r"; curl -s "https://huggingface.co/api/models/$r/tree/main" | python3 -c "import json,sys;[print(f['path'],f.get('size')) for f in json.load(sys.stdin) if isinstance(f,dict) and f['path'].endswith('.gguf')]"; done
