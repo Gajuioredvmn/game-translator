@@ -376,6 +376,7 @@ class MainActivity : Activity() {
             main.post {
                 result.onSuccess { full ->
                     val (shown, all) = Actions.split(full)
+                    if (Adventure.active(this)) Adventure.record(this, aiText, shown)
                     val query = all.firstOrNull { it.optString("做") == "查詢" }?.optString("關鍵字")?.trim()
                     val actions = all.filter { it.optString("做") != "查詢" && Actions.allowed(text, it) }
                     val results = actions.map { Actions.run(this, it) }

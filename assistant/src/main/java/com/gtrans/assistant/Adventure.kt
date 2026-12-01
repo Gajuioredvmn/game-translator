@@ -19,6 +19,7 @@ object Adventure {
     /** 開始或結束冒險的指令。回傳 null = 不是；否則 first = 要交給 AI 的話（null 表示不用問 AI），second = 要顯示的話 */
     fun command(ctx: Context, raw: String): Pair<String?, String>? {
         val text = raw.trim()
+        saveCommand(ctx, text)?.let { return it }
         if (active(ctx) && END.containsMatchIn(text)) {
             cancel()
             sp(ctx).edit().remove("adv_theme").apply()
@@ -33,8 +34,93 @@ object Adventure {
         val theme = rest.ifEmpty { "由你決定一個有趣的題材" }
         sp(ctx).edit().putString("adv_theme", theme).apply()
         Assistant.newConversation()
+        newSave(ctx, theme)
         return "（遊戲開始。題材：$theme。請先用兩三句介紹世界觀與我的身分，再描述開場場景，最後給選項）" to
             "🎲 文字冒險開始（題材：$theme）。說「結束冒險」可以停"
+    }
+
+    // ---------- 存檔／讀檔 ----------
+    // 每回合自動存到「自動存檔」；說「存檔 1」複製到第 1 格，「讀檔 1」「繼續冒險」讀回來
+
+    private fun saveDir(ctx: Context) = java.io.File(ctx.filesDir, "adventure").also { it.mkdirs() }
+    private fun saveFile(ctx: Context, slot: String) = java.io.File(saveDir(ctx), "$slot.json")
+
+    /** 讀檔後還沒套用到模型的對話 */
+    @Volatile private var pending: org.json.JSONObject? = null
+
+    private fun newSave(ctx: Context, theme: String) {
+        pending = null
+        val o = org.json.JSONObject().put("theme", theme).put("gm", gm(ctx)?.id ?: "brain")
+            .put("time", System.currentTimeMillis()).put("turns", org.json.JSONArray()).put("llm", org.json.JSONArray())
+        runCatching { saveFile(ctx, "auto").writeText(o.toString()) }
+    }
+
+    /** 記一回合（中文的玩家行動和主持人回答）；有專用模型的話連模型的對話一起存 */
+    fun record(ctx: Context, player: String, reply: String) = runCatching {
+        if (!active(ctx)) return@runCatching
+        val f = saveFile(ctx, "auto")
+        val o = if (f.exists()) org.json.JSONObject(f.readText()) else org.json.JSONObject().put("theme", theme(ctx)).put("turns", org.json.JSONArray())
+        val turnsArr = o.optJSONArray("turns") ?: org.json.JSONArray()
+        if (!player.startsWith("（遊戲開始") && !player.startsWith("（讀檔")) turnsArr.put(org.json.JSONObject().put("p", player.take(500)).put("r", reply.take(3000)))
+        else turnsArr.put(org.json.JSONObject().put("p", "").put("r", reply.take(3000)))
+        o.put("turns", turnsArr).put("time", System.currentTimeMillis()).put("gm", gm(ctx)?.id ?: "brain")
+        val llm = org.json.JSONArray()
+        wf?.exportHistory()?.forEach { (r, t) -> llm.put(org.json.JSONArray().put(r).put(t)) }
+        o.put("llm", llm)
+        f.writeText(o.toString())
+    }
+
+    private val SAVE = Regex("^(存檔|儲存進度|存進度|記錄進度|保存進度)\\s*([1-3一二三])?")
+    private val LOAD = Regex("^(讀檔|讀取進度|載入進度|讀進度|繼續冒險|繼續遊戲|接著玩|繼續上次的冒險)\\s*([1-3一二三])?")
+
+    private fun slotOf(s: String?) = when (s) { "1", "一" -> "1"; "2", "二" -> "2"; "3", "三" -> "3"; else -> null }
+
+    private fun saveCommand(ctx: Context, text: String): Pair<String?, String>? {
+        val t = text.replace(Regex("[，。！!？?\\s]"), "")
+        SAVE.find(t)?.let { m ->
+            if (!active(ctx)) return null to "🎲 現在沒有在玩冒險，沒東西可以存"
+            val slot = slotOf(m.groupValues[2]) ?: "1"
+            val src = saveFile(ctx, "auto")
+            if (!src.exists()) return null to "🎲 還沒有進度可以存"
+            src.copyTo(saveFile(ctx, slot), overwrite = true)
+            return null to "💾 已存到第 $slot 格（說「讀檔 $slot」可以讀回來）"
+        }
+        LOAD.find(t)?.let { m ->
+            val slot = slotOf(m.groupValues[2]) ?: "auto"
+            val f = saveFile(ctx, slot)
+            if (!f.exists()) return null to "🎲 沒有找到${if (slot == "auto") "之前的冒險" else "第 $slot 格的存檔"}，說「開始冒險」玩新的"
+            val o = runCatching { org.json.JSONObject(f.readText()) }.getOrNull() ?: return null to "🎲 存檔壞掉了，讀不出來"
+            val theme = o.optString("theme", "冒險")
+            cancel()
+            sp(ctx).edit().putString("adv_theme", theme).apply()
+            o.optString("gm").let { id -> if (id == "brain") setGm(ctx, null) else GMS.firstOrNull { it.id == id && ModelStore.isReady(ctx, it) }?.let { setGm(ctx, it) } }
+            if (slot != "auto") f.copyTo(saveFile(ctx, "auto"), overwrite = true)
+            pending = o
+            Assistant.newConversation()
+            val turnsArr = o.optJSONArray("turns") ?: org.json.JSONArray()
+            // 一般大腦沒辦法直接塞回對話：把最近的劇情當成前情提要
+            val recap = StringBuilder()
+            for (i in maxOf(0, turnsArr.length() - 4) until turnsArr.length()) {
+                val tj = turnsArr.getJSONObject(i)
+                if (tj.optString("p").isNotEmpty()) recap.append("玩家：").append(tj.optString("p")).append('\n')
+                recap.append("主持人：").append(tj.optString("r").take(800)).append('\n')
+            }
+            val when_ = java.text.SimpleDateFormat("M/d HH:mm", java.util.Locale.TAIWAN).format(java.util.Date(o.optLong("time")))
+            return "（讀檔繼續。題材：$theme。前情提要：\n$recap\n請接著最後的情況，用兩三句回顧玩家現在的處境，然後給選項）" to
+                "📂 讀取${if (slot == "auto") "上次的冒險" else "第 $slot 格"}（$when_ 存的，題材：$theme）"
+        }
+        return null
+    }
+
+    /** 專用模型載入後，把讀檔的對話放回去 */
+    private fun applyPending(w: Llama): Boolean {
+        val o = pending ?: return false
+        pending = null
+        val arr = o.optJSONArray("llm") ?: return false
+        if (arr.length() == 0) return false
+        val list = (0 until arr.length()).map { arr.getJSONArray(it).let { a -> a.getString(0) to a.getString(1) } }
+        w.importHistory(list)
+        return true
     }
 
     // ---------- Wayfarer（英文冒險模型）＋自動翻譯 ----------
@@ -85,6 +171,7 @@ object Adventure {
     private fun chineseTurn(ctx: Context, m: AiModel, zh: String, starting: Boolean, onStage: (String) -> Unit): String {
         val w = gmLlama(ctx, m, onStage)
         if (starting) w.newChat()
+        applyPending(w)
         onStage("🎲 主持人寫劇情中…")
         val full = w.chat(systemPrompt(ctx), zh) { p -> onStage(Actions.split(p).first.ifEmpty { "…" }) }
         val (shown, acts) = Actions.split(full)
@@ -100,8 +187,14 @@ object Adventure {
         val brain = Assistant.brain ?: throw IllegalStateException("模型還沒準備好")
         val w = gmLlama(ctx, m, onStage)
         if (starting) { w.newChat(); turns = 0 }
+        val restored = applyPending(w)
         onStage("🎲 翻譯你的行動…")
-        val en = if (starting) {
+        val en = if (zh.startsWith("（讀檔")) {
+            if (restored) "> (Game loaded.) Briefly remind me where I am and what is happening right now."
+            else "> Continue this adventure. Story so far (translated from Chinese): " +
+                brain.oneShot("Translate into English. Output only the translation.", zh.substringAfter("前情提要：").take(2000)) +
+                "\nBriefly remind me where I am and what is happening right now."
+        } else if (starting) {
             val t = brain.oneShot("Translate into English. Output only the translation.", theme(ctx) ?: "")
             "> Start a new adventure. Setting: $t. Introduce the world and who I am, then the opening scene."
         } else "> " + brain.oneShot("把玩家在文字冒險遊戲裡說的話翻成英文，用第二人稱「You ...」描述他的行動（例如「往左走」→「You go left.」）。只輸出翻譯。", zh)
@@ -126,6 +219,7 @@ object Adventure {
         Assistant.busy = true
         Assistant.worker.execute {
             val r = runCatching { wayfarerTurn(app, zh, starting) { s -> main.post { onStage(s) } } }
+            r.onSuccess { record(app, zh, it) }
             main.post { Assistant.busy = false; onDone(r) }
         }
     }

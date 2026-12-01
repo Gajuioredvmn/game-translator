@@ -111,6 +111,15 @@ class Llama private constructor(private var handle: Long, private val style: Str
     fun once(system: String, user: String, maxTokens: Int = 256): String =
         run(listOf(Msg("system", system), Msg("user", user)), maxTokens, 0f, false) {} ?: throw IllegalStateException("內容太長")
 
+    /** 存檔用：目前的對話（不含圖片） */
+    fun exportHistory(): List<Pair<String, String>> = history.filter { !it.image }.map { it.role to it.text }
+
+    /** 讀檔用：換成之前存的對話 */
+    fun importHistory(list: List<Pair<String, String>>) {
+        newChat()
+        list.forEach { (r, t) -> history.add(Msg(r, t)) }
+    }
+
     fun newChat() {
         history.clear()
         LlamaJni.nativeReset(handle)
