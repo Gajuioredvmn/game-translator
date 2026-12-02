@@ -27,8 +27,9 @@ object GameMaker {
     /** 剛聊到做遊戲：短短一句「打磚塊呢」也算要做 */
     @Volatile private var talkUntil = 0L
     /** 用在 INFO：說明可以做什麼 */
-    const val INFO_TEXT = "🎮 我可以幫你做手機上玩的 2D 遊戲（完全離線）：打磚塊、貪吃蛇、俄羅斯方塊、太空射擊、平台跳躍、塔防、" +
-        "簡化版橫向格鬥（像雙截龍那種）都可以。\n直接說「幫我做一個打磚塊」就開始做（要幾分鐘），做好會自動打開；" +
+    const val INFO_TEXT = "🎮 我可以幫你做手機上玩的遊戲（完全離線）。這幾種有事先做好、測過的完整範本，最穩也最好玩：" +
+        "塔防、彈幕射擊、割草生存、橫版動作（像雙截龍）、橫向跳躍（像瑪利歐）、消除益智、跑酷、第一人稱射擊（像毀滅戰士）、武俠 RPG、戰棋、大富翁。" +
+        "其他類型（打磚塊、貪吃蛇…）也可以，會從零寫。\n直接說「幫我做一個打磚塊」就開始做（要幾分鐘），做好會自動打開；" +
         "之後說「球太快」「加第二關」「加音效」就能改。\n想要 Godot 版就說「用 Godot 做一個打磚塊」，會做成 Godot 4 專案存到「下載」資料夾。"
     /** 做好的遊戲要怎麼稱呼（給 FOLLOW 用） */
     var followName = ""
@@ -548,6 +549,14 @@ GAME DESIGN (it must NOT feel basic):
             "bg, bomb, rainbow, tile_<tile id>"),
         Tpl("runner", "跑酷", Regex("跑酷|地鐵|酷跑|無限奔跑|runner|奔跑", RegexOption.IGNORE_CASE), "左右滑換跑道，上滑跳、下滑滾，閃障礙吃金幣",
             "bg, player, coin, obstacle_<obstacle id>, item_<powerup id>"),
+        Tpl("fps", "第一人稱射擊", Regex("毀滅戰士|doom|第一人稱|fps|迷宮射擊|3d射擊", RegexOption.IGNORE_CASE), "左下搖桿移動轉身，右下開火，找鑰匙到出口",
+            "bg, enemy_<enemy id>, weapon_<weapon id>, item_health, item_ammo, item_key"),
+        Tpl("rpg", "武俠 RPG", Regex("武俠|rpg|角色扮演遊戲|回合制|江湖|仙俠|修仙", RegexOption.IGNORE_CASE), "沿江湖路線前進，回合制戰鬥用武功，客棧買藥、奇遇、打魔頭",
+            "bg, player, boss, enemy_<enemy id>"),
+        Tpl("tactics", "戰棋", Regex("戰棋|策略|火焰紋章|tactics|srpg|兵棋", RegexOption.IGNORE_CASE), "點角色看移動範圍、移動後攻擊，打倒全部敵人過關",
+            "bg, boss, unit_<unit id>, enemy_<enemy id>"),
+        Tpl("monopoly", "大富翁", Regex("大富翁|地產|monopoly|擲骰|買地", RegexOption.IGNORE_CASE), "擲骰走格子、買地蓋房收過路費，讓對手破產",
+            "bg, player_0, player_1, player_2, player_3"),
     )
     private val TPL_SRC = HashMap<String, String>()
     private fun tplSrc(ctx: Context, id: String) = TPL_SRC.getOrPut(id) { ctx.assets.open("templates/$id.js").bufferedReader().use { it.readText() } }
