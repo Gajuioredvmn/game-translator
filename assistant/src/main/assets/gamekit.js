@@ -58,6 +58,7 @@
   }
   function setup() {
     if (canvas) return;
+    if (!document.body) { document.documentElement.appendChild(document.createElement('body')); }
     canvas = document.getElementById('gk-canvas') || document.createElement('canvas');
     canvas.id = 'gk-canvas';
     if (!canvas.parentNode) document.body.insertBefore(canvas, document.body.firstChild);
@@ -72,6 +73,13 @@
     document.body.appendChild(pb);
   }
   GK.init = function () { setup(); return GK; };
+  function need() { if (!ctx) setup(); }
+  // 物件群組（AI 常會用到）：GK.add(obj, 'enemy')、GK.group('enemy') 回傳陣列、GK.remove(obj, 'enemy')
+  var groups = {};
+  GK.group = function (n) { n = n || 'all'; return groups[n] || (groups[n] = []); };
+  GK.add = function (o, n) { GK.group(n).push(o); return o; };
+  GK.remove = function (o, n) { var g = GK.group(n), i = g.indexOf(o); if (i >= 0) g.splice(i, 1); };
+  GK.clearGroups = function () { groups = {}; };
 
   // ---------- 觸控／滑鼠 ----------
   var ptr = GK.pointer = { x: 0, y: 0, down: false, pressed: false, released: false, startX: 0, startY: 0, dx: 0, dy: 0 };
@@ -143,7 +151,7 @@
     vbtns.length = 0; sticks.length = 0; parts.length = 0; floats.length = 0;
     GK.hideMenu(); GK.hud.clear();
     document.getElementById('gk-pause').style.display = cur && cur.pausable ? 'block' : 'none';
-    if (cur && cur.enter) cur.enter(arg);
+    if (cur && cur.enter) cur.enter(arg || {});
     start();
   };
   GK.current = function () { return curName; };
@@ -227,18 +235,19 @@
 
   // ---------- 畫圖工具 ----------
   GK.text = function (s, x, y, o) {
-    o = o || {}; var c = ctx; c.save();
+    need(); o = o || {}; var c = ctx; c.save();
     c.font = (o.weight || '900') + ' ' + (o.size || 20) + 'px "Noto Sans TC","PingFang TC",sans-serif';
     c.textAlign = o.align || 'center'; c.textBaseline = o.baseline || 'middle';
     if (o.stroke !== false) { c.lineJoin = 'round'; c.lineWidth = Math.max(3, (o.size || 20) / 6); c.strokeStyle = o.stroke || 'rgba(0,0,0,.75)'; c.strokeText(s, x, y); }
     c.fillStyle = o.color || '#fff'; c.fillText(s, x, y); c.restore();
   };
   GK.roundRect = function (x, y, w, h, r, fill, stroke) {
-    var c = ctx; c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
+    need(); var c = ctx; c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
     if (fill) { c.fillStyle = fill; c.fill(); } if (stroke) { c.strokeStyle = stroke; c.lineWidth = 2; c.stroke(); }
   };
   // 血條／進度條：ratio 0~1
   GK.bar = function (x, y, w, h, ratio, color, back) {
+    need(); if (!isFinite(ratio)) ratio = 0;
     GK.roundRect(x, y, w, h, h / 2, back || 'rgba(0,0,0,.55)');
     if (ratio > 0) { var g = ctx.createLinearGradient(0, y, 0, y + h); g.addColorStop(0, shade(color || '#4ade80', 0.35)); g.addColorStop(1, color || '#4ade80'); GK.roundRect(x, y, Math.max(h, w * GK.clamp(ratio, 0, 1)), h, h / 2, g); }
     GK.roundRect(x, y, w, h, h / 2, null, 'rgba(255,255,255,.5)');
@@ -251,7 +260,7 @@
   };
   // 畫角色：有圖用圖，沒圖用 emoji（或圓形）。x,y 是中心
   GK.sprite = function (key, x, y, size, emoji, o) {
-    o = o || {}; var im = GK.img(key); var c = ctx; c.save(); c.translate(x, y);
+    need(); o = o || {}; var im = GK.img(key); var c = ctx; c.save(); c.translate(x, y);
     if (o.rot) c.rotate(o.rot); if (o.flip) c.scale(-1, 1); if (o.alpha != null) c.globalAlpha = o.alpha;
     if (o.shadow !== false) { c.save(); c.globalAlpha *= 0.3; c.fillStyle = '#000'; c.beginPath(); c.ellipse(0, size * 0.45, size * 0.35, size * 0.1, 0, 0, 7); c.fill(); c.restore(); }
     if (im) { var r = im.naturalWidth / im.naturalHeight, w = r >= 1 ? size : size * r, h = r >= 1 ? size / r : size; c.drawImage(im, -w / 2, -h / 2, w, h); }
@@ -262,7 +271,7 @@
   };
   // 背景：有圖就鋪滿，沒圖用漸層（colors 兩色），scrollY 可做捲動
   GK.background = function (key, colors, scrollY) {
-    var im = GK.img(key);
+    need(); var im = GK.img(key);
     if (im) {
       var s = Math.max(GK.W / im.naturalWidth, GK.H / im.naturalHeight), w = im.naturalWidth * s, h = im.naturalHeight * s;
       var x = (GK.W - w) / 2, y = (GK.H - h) / 2;
@@ -357,7 +366,8 @@
   GK.save = function (k, v) { try { localStorage.setItem('gk_' + k, JSON.stringify(v)); } catch (e) {} };
   GK.load = function (k, def) { try { var v = localStorage.getItem('gk_' + k); return v == null ? def : JSON.parse(v); } catch (e) { return def; } };
   // 最高分：回傳 {best, isNew}
-  GK.best = function (score) { var b = GK.load('best', 0); if (score > b) { GK.save('best', score); return { best: score, isNew: true }; } return { best: b, isNew: false }; };
+  GK.best = function (score) {
+    if (typeof score !== 'number') score = Number(score) || 0; var b = GK.load('best', 0); if (score > b) { GK.save('best', score); return { best: score, isNew: true }; } return { best: b, isNew: false }; };
 
   document.addEventListener('DOMContentLoaded', setup);
 })();

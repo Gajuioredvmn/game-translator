@@ -117,7 +117,14 @@ class MainActivity : Activity() {
             android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "AI 引擎當掉"
             android.app.ApplicationExitInfo.REASON_ANR -> "太久沒反應被系統關掉"
             android.app.ApplicationExitInfo.REASON_SIGNALED -> if (info.status == 9) "記憶體不夠，被系統強制關掉" else "被系統關掉（訊號 ${info.status}）"
-            else -> null
+            android.app.ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "在背景用太多電／CPU，被系統關掉"
+            android.app.ApplicationExitInfo.REASON_FREEZER -> "在背景被系統凍結"
+            android.app.ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "依賴的系統元件結束了"
+            android.app.ApplicationExitInfo.REASON_OTHER -> "被系統關掉（${info.description ?: "其他原因"}）"
+            android.app.ApplicationExitInfo.REASON_USER_REQUESTED, android.app.ApplicationExitInfo.REASON_USER_STOPPED,
+            android.app.ApplicationExitInfo.REASON_PACKAGE_UPDATED, android.app.ApplicationExitInfo.REASON_EXIT_SELF,
+            android.app.ApplicationExitInfo.REASON_PERMISSION_CHANGE -> null
+            else -> "被系統關掉（代碼 ${info.reason}）"
         } ?: return@runCatching
         val pss = if (info.pss > 0) "，當時用了約 ${info.pss / 1024 / 1024} GB" else ""
         // 當時 AI 正在做什麼

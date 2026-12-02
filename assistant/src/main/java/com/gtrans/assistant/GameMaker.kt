@@ -258,6 +258,8 @@ UI
 MATH & SAVE
 - GK.rand(a,b), GK.randi(a,b), GK.pick(arr), GK.clamp, GK.lerp, GK.dist(a,b), GK.angle(a,b), GK.hit(a,b) (objects with x,y and r, or w,h centered).
 - GK.save(k,v), GK.load(k,def), GK.best(score) -> {best, isNew}.
+- Object lists: keep your own arrays (declare them with let at the top), or GK.add(obj,'enemy') / GK.group('enemy') / GK.remove(obj,'enemy').
+- NEVER add <script src=...> (no libraries exist offline). Do not draw outside scenes: all drawing happens in draw(c).
 
 ART
 - Declare at the top: const ART = {"bg": "<English description of the background scene>", "player": "<English description>", "enemy": "...", ...}; 2 to 6 keys (keys starting with bg are backgrounds, others single characters/objects). Use the same keys in GK.sprite / GK.background, always with an emoji fallback.
@@ -441,7 +443,8 @@ GAME DESIGN (it must NOT feel basic):
     private fun kit(ctx: Context): String = kitCache ?: ctx.assets.open("gamekit.js").bufferedReader().use { it.readText() }.also { kitCache = it }
 
     fun playableHtml(ctx: Context, f: File): String {
-        val html = f.readText()
+        // 模型有時會亂加外部程式庫（離線載不到、還會拖慢）：拿掉
+        val html = f.readText().replace(Regex("<script[^>]+src=[\"']https?://[^>]*>\\s*</script>", RegexOption.IGNORE_CASE), "")
         val art = artFile(f).takeIf { it.exists() }?.let { runCatching { org.json.JSONObject(it.readText()) }.getOrNull() }
         val data = org.json.JSONObject()
         art?.keys()?.forEach { k -> art.optJSONObject(k)?.optString("img")?.let { data.put(k, it) } }
