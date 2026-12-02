@@ -11,7 +11,7 @@ import java.io.File
  * - 「玩遊戲」再打開最近做的遊戲；「不改了」結束修改
  */
 object GameMaker {
-    enum class Kind { MAKE, MODIFY, PLAY, END, INFO, HOWTO, GODOT, ANSWER, CANCEL }
+    enum class Kind { MAKE, MODIFY, PLAY, END, INFO, HOWTO, GODOT, ANSWER, CANCEL, RESUME }
 
     private val MAKE = Regex("(做|寫|製作|設計|弄|開發|生成?|來)(一個|一款|個|款)?.{0,12}(小遊戲|遊戲)|(小遊戲|遊戲).{0,3}(做|寫)(一個|個|一款)")
     private val NOT_MAKE = Regex("文字冒險|冒險|角色扮演|跑團")
@@ -74,6 +74,10 @@ object GameMaker {
     fun detect(ctx: Context, text: String): Kind? {
         val t = text.trim()
         val now = System.currentTimeMillis()
+        if (unfinished(ctx) != null) {
+            if (Regex("^(繼續做|接著做|繼續寫|繼續|接著寫|繼續做遊戲)[。！!]?$").matches(t)) return Kind.RESUME
+            if (Regex("^(不做了|放棄|取消|算了)[。！!]?$").matches(t)) { clearProgress(ctx); return Kind.CANCEL }
+        }
         pending?.let { p ->
             if (now - p.t > 15 * 60_000L) pending = null
             else return if (Regex("^(不做了|取消|算了|不要了)").containsMatchIn(t)) Kind.CANCEL else Kind.ANSWER
@@ -117,6 +121,28 @@ object GameMaker {
     fun markCrash(ctx: Context, m: AiModel) = sp(ctx).edit().putInt("crash_${m.id}", crashes(ctx, m) + 1).apply()
     fun crashes(ctx: Context, m: AiModel) = sp(ctx).getInt("crash_${m.id}", 0)
 
+    // ---------- 中斷後接著做 ----------
+    private fun progFile(ctx: Context) = File(dir(ctx), "_progress.json")
+    @Volatile private var lastSave = 0L
+    private fun saveProgress(ctx: Context, req: String, godot: Boolean, partial: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastSave < 3000) return
+        lastSave = now
+        runCatching { progFile(ctx).writeText(org.json.JSONObject().put("req", req).put("godot", godot).put("code", partial).put("t", now).toString()) }
+    }
+    fun clearProgress(ctx: Context) { runCatching { progFile(ctx).delete() } }
+    /** 上次沒寫完的遊戲：(需求, 是否 Godot, 已寫的程式) */
+    fun unfinished(ctx: Context): Triple<String, Boolean, String>? = runCatching {
+        val f = progFile(ctx); if (!f.exists()) return null
+        val o = org.json.JSONObject(f.readText())
+        if (System.currentTimeMillis() - o.optLong("t") > 12 * 3600_000L) { f.delete(); return null }
+        Triple(o.getString("req"), o.optBoolean("godot"), o.getString("code"))
+    }.getOrNull()
+    /** 開 App 時提醒用 */
+    fun unfinishedNote(ctx: Context): String? = unfinished(ctx)?.let { (req, _, code) ->
+        "🎮 上次做的遊戲（${req.lineSequence().first().take(20)}）寫到第 ${code.count { it == '\n' }} 行就中斷了。說「繼續做」會從斷掉的地方接著寫；說「不做了」放棄。"
+    }
+
     /** 做遊戲時暫時關掉了平常的大腦 */
     @Volatile private var closedBrain = false
 
@@ -148,6 +174,9 @@ object GameMaker {
         runCatching { NpuDream.stop() }
         runCatching { PhotoTools.release() }
         runCatching { Adventure.unloadWayfarer() }
+        // 語音朗讀、（沒在聽的話）語音辨識也先放掉
+        runCatching { Kokoro.release() }
+        runCatching { if (!Ear.isRunning()) Ear.release() }
         Assistant.smart?.let { s -> Assistant.smart = null; runCatching { s.close() } }
         // 平常的大腦（E4B 等）也先關掉，把記憶體全部讓給寫程式的模型；寫完再載回來
         Assistant.brain?.let { b -> if (b.model !in CODERS) { Assistant.brain = null; runCatching { b.close() }; closedBrain = true } }
@@ -339,14 +368,21 @@ GAME DESIGN (it must NOT feel basic):
     }
 
     /** 在 AI 執行緒呼叫：做新遊戲或改目前的遊戲，回傳存好的檔案 */
-    fun build(ctx: Context, request: String, modify: Boolean, godotNew: Boolean = false, onStage: (String) -> Unit): File {
+    /** 接著做上次中斷的遊戲 */
+    fun resume(ctx: Context, onStage: (String) -> Unit): File {
+        val (req, godot, code) = unfinished(ctx) ?: throw IllegalStateException("沒有中斷的遊戲")
+        return build(ctx, req, false, godot, code, onStage)
+    }
+
+    fun build(ctx: Context, request: String, modify: Boolean, godotNew: Boolean = false, resumeCode: String? = null, onStage: (String) -> Unit): File {
         // 前景服務：切到別的 App、關螢幕也會繼續寫
         val app = ctx.applicationContext
         GameBuildService.start(app)
         var result: File? = null
         var err: String? = null
         try {
-            result = buildInner(ctx, request, modify, godotNew) { st -> onStage(st); GameBuildService.update(app, st) }
+            result = buildInner(ctx, request, modify, godotNew, resumeCode) { st -> onStage(st); GameBuildService.update(app, st) }
+            clearProgress(app)
             return result
         } catch (e: Throwable) {
             err = e.message; throw e
@@ -356,7 +392,7 @@ GAME DESIGN (it must NOT feel basic):
         }
     }
 
-    private fun buildInner(ctx: Context, request: String, modify: Boolean, godotNew: Boolean, onStage: (String) -> Unit): File {
+    private fun buildInner(ctx: Context, request: String, modify: Boolean, godotNew: Boolean, resumeCode: String?, onStage: (String) -> Unit): File {
         val (l, m) = pickLlama(ctx, onStage)
         val oldFile = if (modify) last(ctx) else null
         val godot = if (modify) isGodot(oldFile) else godotNew
@@ -374,11 +410,12 @@ GAME DESIGN (it must NOT feel basic):
             "```html\n<!DOCTYPE html>\n<html lang=\"zh-Hant\">\n<head>\n<meta charset=\"utf-8\">\n" +
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,user-scalable=no\">\n<title>"
         val t0 = System.currentTimeMillis()
-        fun gen(user: String, maxTok: Int, head: String = codeHead): String {
+        fun gen(user: String, maxTok: Int, head: String = codeHead, save: Boolean = false): String {
             onStage(tag)
             running = l
             try {
                 return clean(l.write(sys, user, maxTok, 0.4f, special, head) { p ->
+                    if (save) saveProgress(ctx, request, godot, p)
                     val code = clean(p)
                     onStage(if (code.isBlank()) "🤔 先想想怎麼做…" else "$tag 已寫 ${code.count { it == '\n' }} 行，${(System.currentTimeMillis() - t0) / 1000} 秒（約 300 行會完成，按 ■ 可停止）")
                 })
@@ -396,8 +433,9 @@ GAME DESIGN (it must NOT feel basic):
                 "Apply the change, fix any bugs you notice, and return the COMPLETE updated file.", 9000))
             if (code == null) throw IllegalStateException("這次沒改成功，換個說法再試一次（一次改一件事比較容易成功）")
         } else {
+            // 有中斷的就從斷掉的地方接著寫（把已寫的當開頭）
             code = ext(gen("Make this game (request in Chinese): $request\nKeep the code compact (about 250-400 lines) so it finishes quickly; " +
-                "the player can ask for more features later.", 7000))
+                "the player can ask for more features later.", 7000, resumeCode ?: codeHead, save = true))
                 ?: throw IllegalStateException("沒寫出完整的遊戲程式，再說一次試試（可以先做簡單版，再一步一步說要加什麼）")
         }
         val rawTitle = if (godot) Regex("#\\s*遊戲名稱[:：]\\s*(.+)").find(code)?.groupValues?.get(1)
