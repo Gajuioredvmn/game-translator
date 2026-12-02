@@ -1,6 +1,7 @@
 // llama.cpp 的 JNI 包裝：載入 GGUF、套聊天格式、串流產生文字。
 #include <jni.h>
 #include <android/log.h>
+#include <algorithm>
 #include <atomic>
 #include <string>
 #include <vector>
@@ -188,7 +189,16 @@ Java_com_gtrans_assistant_LlamaJni_nativeGenerate(JNIEnv *env, jobject, jlong h,
     size_t keep = 0;
     while (keep < s->past.size() && keep < toks.size() && s->past[keep] == toks[keep]) keep++;
     if (keep == toks.size() && keep > 0) keep--; // 至少重算最後一個，才拿得到下一個字的機率
-    llama_memory_seq_rm(mem, 0, (llama_pos) keep, -1);
+    // 刪掉不同的部分；滑動視窗模型（GPT-OSS、Gemma、Cohere…）舊的記憶可能已經丟掉，
+    // 接不上就整段重算，不然引擎會當掉
+    bool ok = llama_memory_seq_rm(mem, 0, (llama_pos) keep, -1);
+    if (ok && keep > 0) {
+        int n_swa = llama_model_n_swa(s->model);
+        llama_pos pmin = llama_memory_seq_pos_min(mem, 0);
+        if (n_swa > 0 && pmin > std::max(0, (int) keep - n_swa)) ok = false;
+        if (pmin < 0) ok = false; // 記憶是空的
+    }
+    if (!ok) { llama_memory_clear(mem, true); keep = 0; }
     s->past.resize(keep);
     if (!decode_tokens(s, toks, keep)) {
         llama_memory_clear(mem, true);

@@ -339,8 +339,22 @@ GAME DESIGN (it must NOT feel basic):
     }
 
     /** 在 AI 執行緒呼叫：做新遊戲或改目前的遊戲，回傳存好的檔案 */
-    fun build(ctx: Context, request: String, modify: Boolean, godotNew: Boolean = false, onStage: (String) -> Unit): File =
-        try { buildInner(ctx, request, modify, godotNew, onStage) } finally { restoreBrain(ctx) }
+    fun build(ctx: Context, request: String, modify: Boolean, godotNew: Boolean = false, onStage: (String) -> Unit): File {
+        // 前景服務：切到別的 App、關螢幕也會繼續寫
+        val app = ctx.applicationContext
+        GameBuildService.start(app)
+        var result: File? = null
+        var err: String? = null
+        try {
+            result = buildInner(ctx, request, modify, godotNew) { st -> onStage(st); GameBuildService.update(app, st) }
+            return result
+        } catch (e: Throwable) {
+            err = e.message; throw e
+        } finally {
+            restoreBrain(ctx)
+            GameBuildService.finish(app, result, err)
+        }
+    }
 
     private fun buildInner(ctx: Context, request: String, modify: Boolean, godotNew: Boolean, onStage: (String) -> Unit): File {
         val (l, m) = pickLlama(ctx, onStage)
