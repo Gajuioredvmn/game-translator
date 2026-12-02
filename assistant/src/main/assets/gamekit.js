@@ -390,5 +390,18 @@
   GK.best = function (score) {
     if (typeof score !== 'number') score = Number(score) || 0; var b = GK.load('best', 0); if (score > b) { GK.save('best', score); return { best: score, isNew: true }; } return { best: b, isNew: false }; };
 
+  // 範本用：把模型填的設定（window.CFG）蓋到預設值上；陣列有給就整個換掉
+  GK.config = function (def) {
+    function merge(d, c) {
+      if (c == null) return d;
+      if (Array.isArray(d)) return Array.isArray(c) && c.length ? c : d;
+      if (typeof d === 'object' && d) { var o = {}; for (var k in d) o[k] = merge(d[k], c[k]); for (var k2 in c) if (!(k2 in o)) o[k2] = c[k2]; return o; }
+      return (typeof c === typeof d || d == null) ? c : d;
+    }
+    return merge(def, window.CFG || {});
+  };
+  // 數字保險：模型填錯時用預設
+  GK.num = function (v, d, lo, hi) { v = Number(v); if (!isFinite(v)) v = d; if (lo != null) v = Math.max(lo, v); if (hi != null) v = Math.min(hi, v); return v; };
+
   document.addEventListener('DOMContentLoaded', setup);
 })();

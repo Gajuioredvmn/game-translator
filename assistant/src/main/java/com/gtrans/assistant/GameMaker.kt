@@ -531,7 +531,93 @@ GAME DESIGN (it must NOT feel basic):
         }
     }
 
+    // ---------- 遊戲範本：核心程式是事先寫好測過的，模型只填內容 ----------
+    class Tpl(val id: String, val name: String, val keys: Regex, val howto: String, val artKeys: String)
+    val TEMPLATES = listOf(
+        Tpl("td", "塔防", Regex("塔防|tower ?defen[cs]e|守塔|防守遊戲", RegexOption.IGNORE_CASE), "下方選塔、點空地蓋塔，擋住一波波敵人",
+            "bg, base, boss, tower_<tower id>, enemy_<enemy id>"),
+        Tpl("shmup", "彈幕射擊", Regex("射擊|雷電|打飛機|彈幕|飛機大戰|shmup|shoot.?em", RegexOption.IGNORE_CASE), "拖曳移動戰機，自動射擊，撿道具升級火力",
+            "bg, player, boss, enemy_<enemy id>, item_<powerup id>"),
+        Tpl("survivor", "割草生存", Regex("割草|倖存者|吸血鬼|survivor|生存遊戲|肉鴿生存", RegexOption.IGNORE_CASE), "拖曳移動，武器自動攻擊，撿寶石升級三選一",
+            "bg, player, boss, enemy_<enemy id>"),
+    )
+    private val TPL_SRC = HashMap<String, String>()
+    private fun tplSrc(ctx: Context, id: String) = TPL_SRC.getOrPut(id) { ctx.assets.open("templates/$id.js").bufferedReader().use { it.readText() } }
+    /** 範本裡的預設設定（給模型當範例） */
+    private fun tplExample(src: String): String {
+        val a = src.indexOf("GK.config(") + "GK.config(".length
+        var d = 0; var i = a; var q: Char? = null
+        while (i < src.length) { val c = src[i]
+            if (q != null) { if (c == '\\') i++ else if (c == q) q = null }
+            else when (c) { '\'', '"', '`' -> q = c; '{' -> d++; '}' -> { d--; if (d == 0) return src.substring(a, i + 1) } }
+            i++ }
+        return "{}"
+    }
+    fun detectTemplate(text: String): Tpl? = TEMPLATES.firstOrNull { it.keys.containsMatchIn(text) }
+    private fun tplOf(f: File?): Tpl? { val h = runCatching { f?.readText() }.getOrNull() ?: return null
+        val id = Regex("/\\*TPL:(\\w+)\\*/").find(h)?.groupValues?.get(1) ?: return null; return TEMPLATES.firstOrNull { it.id == id } }
+    private fun cfgOf(f: File): String? = Regex("/\\*CFG_START\\*/window\\.CFG = ([\\s\\S]*?);/\\*CFG_END\\*/").find(f.readText())?.groupValues?.get(1)
+
+    private fun tplHtml(ctx: Context, t: Tpl, cfg: org.json.JSONObject): String {
+        val title = cfg.optString("title").ifBlank { t.name }.replace("<", "")
+        val art = cfg.optJSONObject("art") ?: org.json.JSONObject()
+        val esc = { x: String -> x.replace("</", "<\\/") }
+        return "<!DOCTYPE html>\n<html lang=\"zh-Hant\">\n<head>\n<meta charset=\"utf-8\">\n" +
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,user-scalable=no\">\n<title>$title</title>\n" +
+            "<meta name=\"description\" content=\"玩法：${t.howto}\">\n</head>\n<body>\n" +
+            "<script>/*CFG_START*/window.CFG = ${esc(cfg.toString(1))};/*CFG_END*/\nconst ART = ${esc(art.toString())};</script>\n" +
+            "<script>/*TPL:${t.id}*/\n${tplSrc(ctx, t.id)}</script>\n</body>\n</html>\n"
+    }
+
+    /** 用範本做（或改）遊戲：模型只寫設定 JSON */
+    private fun buildFromTemplate(ctx: Context, t: Tpl, request: String, oldFile: File?, onStage: (String) -> Unit): File {
+        val (l, m) = pickLlama(ctx, onStage)
+        val example = tplExample(tplSrc(ctx, t.id))
+        val sys = (if (m == AiModel.GPTOSS) "Reasoning: low\n" else "") +
+            "You configure a finished, tested mobile game template (${t.name}). You do NOT write code. " +
+            "Output ONLY one JSON object inside a ```json block with the SAME structure and keys as the example " +
+            "(you may change values, rename things, add or remove items in arrays, invent new ones that fit the theme). Rules:\n" +
+            "- All player-facing text (title, subtitle, story, names, desc) in Traditional Chinese (Taiwan), lively and fitting the theme.\n" +
+            "- Every item needs a fitting emoji as fallback art. Keep ids short lowercase English.\n" +
+            "- Keep numbers in a sensible range similar to the example; make difficulty fit the request.\n" +
+            "- Add an \"art\" object: up to 6 entries, keys chosen from: ${t.artKeys}; values are short ENGLISH image descriptions in one consistent art style.\n" +
+            "Example (defaults):\n$example"
+        val user = if (oldFile != null) "Current configuration:\n```json\n${cfgOf(oldFile) ?: "{}"}\n```\nThe player asks for this change (in Chinese): $request\nReturn the COMPLETE updated JSON."
+            else "Configure the game for this request (in Chinese): $request"
+        val special = if (m == AiModel.GPTOSS) "<|channel|>final<|message|>" else ""
+        val tag = if (oldFile != null) "🛠️ 調整遊戲設定中…" else "🎮 設計「${t.name}」遊戲內容中…"
+        fun ask(): org.json.JSONObject? {
+            running = l
+            try {
+                runCatching { l.newChat() }
+                onStage(tag)
+                val out = clean(l.write(sys, user, 3000, 0.6f, special, "```json\n{") { p -> onStage("$tag 已寫 ${p.length} 字") })
+                val a = out.indexOf('{'); val b = out.lastIndexOf('}')
+                if (a < 0 || b <= a) return null
+                return runCatching { org.json.JSONObject(out.substring(a, b + 1)) }.getOrNull()
+            } finally { running = null }
+        }
+        val cfg = ask() ?: ask() ?: (oldFile?.let { f -> cfgOf(f)?.let { runCatching { org.json.JSONObject(it) }.getOrNull() } }
+            ?: org.json.JSONObject().also { onStage("⚠️ 模型沒填好設定，先用預設內容") })
+        val title = cfg.optString("title").ifBlank { t.name }.replace(Regex("[\\\\/:*?\"<>|]"), "").take(20)
+        val f = File(dir(ctx), "${title}_${System.currentTimeMillis()}.html")
+        f.writeText(tplHtml(ctx, t, cfg))
+        clearProgress(ctx)
+        sp(ctx).edit().putString("last", f.absolutePath).apply()
+        editing = true
+        sp(ctx).edit().putString("art_pending", f.absolutePath).commit()
+        runCatching { makeArt(ctx, f, f.readText(), oldFile, onStage) }
+        sp(ctx).edit().remove("art_pending").apply()
+        return f
+    }
+
     private fun buildInner(ctx: Context, request: String, modify: Boolean, godotNew: Boolean, resumeCode: String?, onStage: (String) -> Unit): File {
+        // 有對應範本的類型：走範本（穩定、好玩、快）
+        if (!godotNew && resumeCode == null) {
+            val oldF = if (modify) last(ctx) else null
+            val t = if (modify) tplOf(oldF) else detectTemplate(request)
+            if (t != null && (!modify || oldF != null)) return buildFromTemplate(ctx, t, request, oldF, onStage)
+        }
         val (l, m) = pickLlama(ctx, onStage)
         val oldFile = if (modify) last(ctx) else null
         val godot = if (modify) isGodot(oldFile) else godotNew
