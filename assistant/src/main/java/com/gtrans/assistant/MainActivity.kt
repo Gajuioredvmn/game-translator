@@ -76,9 +76,10 @@ class MainActivity : Activity() {
         Llama.crumbFile = java.io.File(filesDir, "crumb.txt")
         reportLastExit()
         // 上次做到一半的遊戲：提醒可以接著做
-        GameMaker.fixNote(this)?.let { n -> runCatching { val log = ChatLog.load(this); log.add(ChatMsg(false, n)); ChatLog.save(this, log) } }
-        GameMaker.artNote(this)?.let { n -> runCatching { val log = ChatLog.load(this); log.add(ChatMsg(false, n)); ChatLog.save(this, log) } }
-        GameMaker.unfinishedNote(this)?.let { n -> runCatching { val log = ChatLog.load(this); if (log.lastOrNull()?.text != n) { log.add(ChatMsg(false, n)); ChatLog.save(this, log) } } }
+        // 遊戲還在做（只是畫面重開）就不要誤報「被關掉」
+        if (!GameMaker.working) GameMaker.fixNote(this)?.let { n -> runCatching { val log = ChatLog.load(this); log.add(ChatMsg(false, n)); ChatLog.save(this, log) } }
+        if (!GameMaker.working) GameMaker.artNote(this)?.let { n -> runCatching { val log = ChatLog.load(this); log.add(ChatMsg(false, n)); ChatLog.save(this, log) } }
+        if (!GameMaker.working) GameMaker.unfinishedNote(this)?.let { n -> runCatching { val log = ChatLog.load(this); if (log.lastOrNull()?.text != n) { log.add(ChatMsg(false, n)); ChatLog.save(this, log) } } }
         speaker = Speaker(this)
         buildUi()
         messages.addAll(ChatLog.load(this))
@@ -107,7 +108,8 @@ class MainActivity : Activity() {
     /** 上次 App 自己跳掉的原因（記憶體不夠被系統關掉、或程式當掉），寫進對話讓你看得到 */
     private fun reportLastExit() = runCatching {
         val am = getSystemService(android.app.ActivityManager::class.java)
-        val info = am.getHistoricalProcessExitReasons(packageName, 0, 1).firstOrNull() ?: return@runCatching
+        // 只看 App 本身（網頁遊戲的瀏覽器、畫圖引擎等子程序結束不算）
+        val info = am.getHistoricalProcessExitReasons(packageName, 0, 5).firstOrNull { it.processName == packageName } ?: return@runCatching
         val sp = getSharedPreferences("assistant", MODE_PRIVATE)
         if (info.timestamp <= sp.getLong("last_exit_seen", 0L)) return@runCatching
         sp.edit().putLong("last_exit_seen", info.timestamp).apply()

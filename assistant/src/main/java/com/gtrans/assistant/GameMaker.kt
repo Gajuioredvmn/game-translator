@@ -170,6 +170,7 @@ object GameMaker {
         if (!NpuDream.anyReady(ctx)) throw IllegalStateException("要先到「設定 → 模型管理」下載 NPU 畫圖模型")
         val app = ctx.applicationContext
         GameBuildService.start(app)
+        working = true
         var ok = false
         try {
             runCatching { unload() }
@@ -178,7 +179,7 @@ object GameMaker {
             sp(ctx).edit().remove("art_pending").apply()
             ok = true
             return f
-        } finally { GameBuildService.finish(app, if (ok) f else null, if (ok) null else "畫圖失敗") }
+        } finally { working = false; GameBuildService.finish(app, if (ok) f else null, if (ok) null else "畫圖失敗") }
     }
 
     /** 做遊戲時暫時關掉了平常的大腦 */
@@ -467,7 +468,15 @@ GAME DESIGN (it must NOT feel basic):
         return build(ctx, req, false, godot, code, onStage)
     }
 
+    /** 這個程序裡正在做遊戲（畫面重開時用來判斷是不是真的被關掉） */
+    @Volatile var working = false
+
     fun build(ctx: Context, request: String, modify: Boolean, godotNew: Boolean = false, resumeCode: String? = null, onStage: (String) -> Unit): File {
+        working = true
+        try { return build0(ctx, request, modify, godotNew, resumeCode, onStage) } finally { working = false }
+    }
+
+    private fun build0(ctx: Context, request: String, modify: Boolean, godotNew: Boolean, resumeCode: String?, onStage: (String) -> Unit): File {
         // 前景服務：切到別的 App、關螢幕也會繼續寫
         val app = ctx.applicationContext
         GameBuildService.start(app)
