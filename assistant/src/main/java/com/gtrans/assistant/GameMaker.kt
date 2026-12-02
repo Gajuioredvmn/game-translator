@@ -86,6 +86,18 @@ object GameMaker {
     fun markCrash(ctx: Context, m: AiModel) = sp(ctx).edit().putInt("crash_${m.id}", crashes(ctx, m) + 1).apply()
     fun crashes(ctx: Context, m: AiModel) = sp(ctx).getInt("crash_${m.id}", 0)
 
+    /** 做遊戲時暫時關掉了平常的大腦 */
+    @Volatile private var closedBrain = false
+
+    /** 做完遊戲：放掉寫程式的模型，把平常的大腦載回來 */
+    private fun restoreBrain(ctx: Context) {
+        if (!closedBrain) return
+        closedBrain = false
+        unload()
+        System.gc()
+        Assistant.load(ctx) { }
+    }
+
     /** 寫程式的模型，越前面越會寫 */
     private val CODERS = listOf(AiModel.NORTHCODE, AiModel.GPTOSS, AiModel.GEMMA26)
 
@@ -106,9 +118,11 @@ object GameMaker {
         runCatching { PhotoTools.release() }
         runCatching { Adventure.unloadWayfarer() }
         Assistant.smart?.let { s -> Assistant.smart = null; runCatching { s.close() } }
+        // 平常的大腦（E4B 等）也先關掉，把記憶體全部讓給寫程式的模型；寫完再載回來
+        Assistant.brain?.let { b -> if (b.model !in CODERS) { Assistant.brain = null; runCatching { b.close() }; closedBrain = true } }
         System.gc()
-        // 記憶 8K：16K 在 30B 模型上太吃記憶體、容易當掉
-        val l = Llama.load(m.file(ctx).absolutePath, null, 8192)
+        // 記憶 16K（遊戲程式長）
+        val l = Llama.load(m.file(ctx).absolutePath, null, 16384)
         coder = l; coderModel = m
         return l to m
     }
@@ -294,7 +308,10 @@ GAME DESIGN (it must NOT feel basic):
     }
 
     /** 在 AI 執行緒呼叫：做新遊戲或改目前的遊戲，回傳存好的檔案 */
-    fun build(ctx: Context, request: String, modify: Boolean, godotNew: Boolean = false, onStage: (String) -> Unit): File {
+    fun build(ctx: Context, request: String, modify: Boolean, godotNew: Boolean = false, onStage: (String) -> Unit): File =
+        try { buildInner(ctx, request, modify, godotNew, onStage) } finally { restoreBrain(ctx) }
+
+    private fun buildInner(ctx: Context, request: String, modify: Boolean, godotNew: Boolean, onStage: (String) -> Unit): File {
         val (l, m) = pickLlama(ctx, onStage)
         val oldFile = if (modify) last(ctx) else null
         val godot = if (modify) isGodot(oldFile) else godotNew
