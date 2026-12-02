@@ -570,7 +570,9 @@ GAME DESIGN (it must NOT feel basic):
             i++ }
         return "{}"
     }
-    fun detectTemplate(text: String): Tpl? = TEMPLATES.firstOrNull { it.keys.containsMatchIn(text) }
+    /** 比較具體的類型先比（例如「第一人稱射擊」不要被當成彈幕射擊） */
+    private val TPL_ORDER = listOf("fps", "monopoly", "tactics", "rpg", "td", "brawler", "survivor", "runner", "match3", "platformer", "shmup")
+    fun detectTemplate(text: String): Tpl? = TPL_ORDER.mapNotNull { id -> TEMPLATES.firstOrNull { it.id == id } }.firstOrNull { it.keys.containsMatchIn(text) }
     private fun tplOf(f: File?): Tpl? { val h = runCatching { f?.readText() }.getOrNull() ?: return null
         val id = Regex("/\\*TPL:(\\w+)\\*/").find(h)?.groupValues?.get(1) ?: return null; return TEMPLATES.firstOrNull { it.id == id } }
     private fun cfgOf(f: File): String? = Regex("/\\*CFG_START\\*/window\\.CFG = ([\\s\\S]*?);/\\*CFG_END\\*/").find(f.readText())?.groupValues?.get(1)
