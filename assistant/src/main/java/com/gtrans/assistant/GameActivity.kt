@@ -42,7 +42,7 @@ class GameActivity : Activity() {
             addJavascriptInterface(object {
                 @android.webkit.JavascriptInterface fun error(m: String) { GameMaker.reportError(f, m) }
             }, "AndroidGame")
-            loadDataWithBaseURL("about:blank", GameMaker.playableHtml(this, f), "text/html", "utf-8", null)
+            loadDataWithBaseURL("about:blank", GameMaker.playableHtml(this@GameActivity, f), "text/html", "utf-8", null)
         }
         web = w
         root.addView(w, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
