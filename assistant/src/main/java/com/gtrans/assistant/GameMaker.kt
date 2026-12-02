@@ -176,7 +176,8 @@ object GameMaker {
         unload()
         // 手機剩的記憶體不夠：提醒先關掉其他 App（不然寫到一半會被系統關掉）
         val mi = android.app.ActivityManager.MemoryInfo().also { ctx.getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(it) }
-        val needGb = m.file(ctx).length() / 1e9 + 2.5
+        // 模型檔是對映讀取、用到才載入，實際只需要大約一半
+        val needGb = m.file(ctx).length() / 1e9 * 0.5 + 2.0
         val freeGb = mi.availMem / 1e9
         if (freeGb < needGb) onStage("⚠️ 手機可用記憶體只剩 %.1f GB（這個模型要約 %.0f GB），建議先關掉其他 App 或遊戲，不然可能寫到一半被系統關掉…".format(freeGb, needGb))
         else onStage("🎮 載入寫程式的模型（約半分鐘）…")

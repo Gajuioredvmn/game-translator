@@ -118,6 +118,11 @@ Java_com_gtrans_assistant_LlamaJni_nativeLoad(JNIEnv *env, jobject, jstring path
     s->n_threads = n_threads;
     llama_model_params mp = llama_model_default_params();
     mp.n_gpu_layers = 0;
+    // 省記憶體：模型檔用對映的方式讀（系統缺記憶體時可以先丟掉、需要再從儲存空間讀回來，
+    // 不會因此把 App 殺掉）；MoE 專家只在用到時才讀；不另外複製一份重排過的權重
+    mp.load_mode = LLAMA_LOAD_MODE_MMAP;
+    mp.lazy_mode = LLAMA_LAZY_MODE_ON;
+    mp.use_extra_bufts = false;
     std::string p = jstr(env, path);
     s->model = llama_model_load_from_file(p.c_str(), mp);
     if (!s->model) { g_error = "模型檔讀不進來（格式不支援或檔案不完整）"; delete s; return 0; }
