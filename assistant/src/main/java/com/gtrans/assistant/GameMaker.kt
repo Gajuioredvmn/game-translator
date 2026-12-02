@@ -11,7 +11,7 @@ import java.io.File
  * - 「玩遊戲」再打開最近做的遊戲；「不改了」結束修改
  */
 object GameMaker {
-    enum class Kind { MAKE, MODIFY, PLAY, END, INFO, HOWTO, GODOT }
+    enum class Kind { MAKE, MODIFY, PLAY, END, INFO, HOWTO, GODOT, ANSWER, CANCEL }
 
     private val MAKE = Regex("(做|寫|製作|設計|弄|開發|生成?|來)(一個|一款|個|款)?.{0,12}(小遊戲|遊戲)|(小遊戲|遊戲).{0,3}(做|寫)(一個|個|一款)")
     private val NOT_MAKE = Regex("文字冒險|冒險|角色扮演|跑團")
@@ -44,9 +44,40 @@ object GameMaker {
     fun dir(ctx: Context) = File(ctx.filesDir, "games").also { it.mkdirs() }
     fun last(ctx: Context): File? = sp(ctx).getString("last", null)?.let { File(it) }?.takeIf { it.exists() }
 
+    // ---------- 做之前先問 ----------
+    class Pending(val req: String, val godot: Boolean, val t: Long)
+    @Volatile var pending: Pending? = null
+    private val SKIP = Regex("直接做|隨便|你決定|都可以|不用問|快點做")
+
+    /** 說得太簡單就先問設計問題；有問就回傳要顯示的問題 */
+    fun askFirst(text: String, godot: Boolean): String? {
+        if (text.length >= 30 || SKIP.containsMatchIn(text)) return null
+        pending = Pending(text, godot, System.currentTimeMillis())
+        return "🎮 開始做之前，先問你幾個問題（可以一次回答，或說「直接做」讓我決定）：\n" +
+            "1️⃣ 畫風？可愛卡通／像素復古／動漫／寫實\n" +
+            "2️⃣ 主角是誰？例如太空戰機、忍者、貓咪\n" +
+            "3️⃣ 操作方式？拖曳／點擊／虛擬搖桿加按鈕／滑動\n" +
+            "4️⃣ 難度？輕鬆／普通／硬派\n" +
+            "5️⃣ 想要哪些特色？例如升級商店、道具、魔王戰、多關卡、連擊、劇情\n" +
+            "（說「不做了」取消）"
+    }
+    const val ASK_VOICE = "開始做之前想問你：畫風、主角、操作方式、難度、還有想要的特色。可以一次說完，或說直接做。"
+
+    /** 收到回答：組成完整的需求 */
+    fun takeAnswer(text: String): Pair<String, Boolean>? {
+        val p = pending ?: return null
+        pending = null
+        val extra = if (SKIP.containsMatchIn(text)) "（玩家請你自己決定：選最好玩、最有特色的設計）" else "\n玩家的設計選擇：$text"
+        return (p.req + extra) to p.godot
+    }
+
     fun detect(ctx: Context, text: String): Kind? {
         val t = text.trim()
         val now = System.currentTimeMillis()
+        pending?.let { p ->
+            if (now - p.t > 15 * 60_000L) pending = null
+            else return if (Regex("^(不做了|取消|算了|不要了)").containsMatchIn(t)) Kind.CANCEL else Kind.ANSWER
+        }
         if (END.matches(t) && editing) return Kind.END
         if (PLAY.matches(t) && last(ctx) != null) return Kind.PLAY
         if (HOWTO.containsMatchIn(t) && t.length <= 20 && last(ctx) != null && !Regex("文字冒險|冒險").containsMatchIn(t)) return Kind.HOWTO

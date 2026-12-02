@@ -532,14 +532,21 @@ class WakeService : Service() {
                 GameMaker.Kind.INFO -> { log(GameMaker.INFO_TEXT); say("可以，直接說幫我做一個打磚塊，我就開始做。") }
                 GameMaker.Kind.PLAY -> { log("🎮 打開遊戲"); GameMaker.play(this); say("好，打開遊戲") }
                 GameMaker.Kind.END -> { GameMaker.editing = false; log("好，遊戲存好了。"); say("好，遊戲存好了，想玩說玩遊戲") }
+                GameMaker.Kind.CANCEL -> { GameMaker.pending = null; log("好，不做了。"); say("好，不做了") }
                 else -> {
                     if (Assistant.busy) { say("我還在忙上一件事"); return }
+                    if (kind == GameMaker.Kind.MAKE || kind == GameMaker.Kind.GODOT) GameMaker.askFirst(cmd, kind == GameMaker.Kind.GODOT)?.let { q ->
+                        log(q); say(GameMaker.ASK_VOICE); return
+                    }
+                    val ans = if (kind == GameMaker.Kind.ANSWER) GameMaker.takeAnswer(cmd) else null
+                    val req = ans?.first ?: cmd
+                    val gd = ans?.second ?: (kind == GameMaker.Kind.GODOT)
                     val modify = kind == GameMaker.Kind.MODIFY
                     Assistant.busy = true
                     say(if (modify) "好，我來改，等我一下" else "好，開始做遊戲，大概要幾分鐘，做好會自動打開")
                     val h = android.os.Handler(mainLooper)
                     Assistant.worker.execute {
-                        val r = runCatching { GameMaker.build(this, cmd, modify, kind == GameMaker.Kind.GODOT) { st -> h.post { updateNote(st) } } }
+                        val r = runCatching { GameMaker.build(this, req, modify, gd) { st -> h.post { updateNote(st) } } }
                         h.post {
                             Assistant.busy = false
                             updateNote(idleNote())

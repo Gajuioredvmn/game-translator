@@ -406,13 +406,27 @@ class MainActivity : Activity() {
                     GameMaker.editing = false
                     val r = ChatMsg(false, "好，遊戲存好了。想玩的時候說「玩遊戲」就會打開。"); messages.add(r); addBubble(r)
                 }
+                GameMaker.Kind.CANCEL -> {
+                    GameMaker.pending = null
+                    val r = ChatMsg(false, "好，不做了。"); messages.add(r); addBubble(r)
+                }
                 else -> {
+                    // 說得太簡單：先問設計問題
+                    if (kind == GameMaker.Kind.MAKE || kind == GameMaker.Kind.GODOT) GameMaker.askFirst(text, kind == GameMaker.Kind.GODOT)?.let { q ->
+                        val r = ChatMsg(false, q); messages.add(r); addBubble(r)
+                        if (convMode) speaker.say(GameMaker.ASK_VOICE) { listenAgain() }
+                        scrollDown(); ChatLog.save(this, messages)
+                        return
+                    }
+                    val ans = if (kind == GameMaker.Kind.ANSWER) GameMaker.takeAnswer(text) else null
+                    val req = ans?.first ?: text
+                    val gd = ans?.second ?: (kind == GameMaker.Kind.GODOT)
                     val modify = kind == GameMaker.Kind.MODIFY
                     val r = ChatMsg(false, if (modify) "🛠️ 準備改遊戲…" else "🎮 準備做遊戲…"); messages.add(r)
                     val bv = addBubble(r); scrollDown()
                     markBusy(true)
                     worker.execute {
-                        val res = runCatching { GameMaker.build(this, text, modify, kind == GameMaker.Kind.GODOT) { st -> main.post { bv.text = st; setStatus(st) } } }
+                        val res = runCatching { GameMaker.build(this, req, modify, gd) { st -> main.post { bv.text = st; setStatus(st) } } }
                         main.post {
                             res.onSuccess { f ->
                                 r.text = "🎮 「${GameMaker.titleOf(f)}」${if (modify) "改好了" else "做好了"}！點這裡開始玩\n" +
