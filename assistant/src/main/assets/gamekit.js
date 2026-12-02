@@ -254,16 +254,37 @@
   };
   // 圖片（App 用 NPU 畫的 ART_DATA）；沒有圖就回傳 null
   var imgs = {};
+  // 角色圖如果還有白底：從四邊把接近白色的背景挖掉（沒去背時的備案）
+  function knockout(im) {
+    try {
+      var w = im.naturalWidth, h = im.naturalHeight, cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+      var x = cv.getContext('2d'); x.drawImage(im, 0, 0); var d = x.getImageData(0, 0, w, h), p = d.data;
+      var corner = [0, (w - 1) * 4, (h - 1) * w * 4, ((h - 1) * w + w - 1) * 4];
+      var opaque = 0; for (var c = 0; c < 4; c++) if (p[corner[c] + 3] > 200) opaque++;
+      if (opaque < 3) return im; // 已經去背了
+      var br = 0, bg = 0, bb = 0; for (c = 0; c < 4; c++) { br += p[corner[c]]; bg += p[corner[c] + 1]; bb += p[corner[c] + 2]; } br /= 4; bg /= 4; bb /= 4;
+      var seen = new Uint8Array(w * h), stack = [];
+      function near(i) { var o = i * 4; return Math.abs(p[o] - br) + Math.abs(p[o + 1] - bg) + Math.abs(p[o + 2] - bb) < 60; }
+      for (var xx = 0; xx < w; xx++) { stack.push(xx, (h - 1) * w + xx); } for (var yy = 0; yy < h; yy++) { stack.push(yy * w, yy * w + w - 1); }
+      while (stack.length) { var i = stack.pop(); if (seen[i] || !near(i)) continue; seen[i] = 1; p[i * 4 + 3] = 0;
+        var px = i % w; if (px > 0) stack.push(i - 1); if (px < w - 1) stack.push(i + 1); if (i >= w) stack.push(i - w); if (i < w * (h - 1)) stack.push(i + w); }
+      x.putImageData(d, 0, 0); return cv;
+    } catch (e) { return im; }
+  }
   GK.img = function (key) {
-    if (!(key in imgs)) { var d = window.ART_DATA && window.ART_DATA[key]; if (d) { var im = new Image(); im.src = d; imgs[key] = im; } else imgs[key] = null; }
-    var i = imgs[key]; return i && i.complete && i.naturalWidth > 0 ? i : null;
+    if (!(key in imgs)) {
+      var d = window.ART_DATA && window.ART_DATA[key];
+      if (d) { var im = new Image(); imgs[key] = null; im.onload = function () { imgs[key] = /^bg/i.test(key) ? im : knockout(im); }; im.src = d; }
+      else imgs[key] = null;
+    }
+    return imgs[key] || null;
   };
   // 畫角色：有圖用圖，沒圖用 emoji（或圓形）。x,y 是中心
   GK.sprite = function (key, x, y, size, emoji, o) {
     need(); o = o || {}; var im = GK.img(key); var c = ctx; c.save(); c.translate(x, y);
     if (o.rot) c.rotate(o.rot); if (o.flip) c.scale(-1, 1); if (o.alpha != null) c.globalAlpha = o.alpha;
     if (o.shadow !== false) { c.save(); c.globalAlpha *= 0.3; c.fillStyle = '#000'; c.beginPath(); c.ellipse(0, size * 0.45, size * 0.35, size * 0.1, 0, 0, 7); c.fill(); c.restore(); }
-    if (im) { var r = im.naturalWidth / im.naturalHeight, w = r >= 1 ? size : size * r, h = r >= 1 ? size / r : size; c.drawImage(im, -w / 2, -h / 2, w, h); }
+    if (im) { var iw = im.naturalWidth || im.width, ih = im.naturalHeight || im.height, r = iw / ih, w = r >= 1 ? size : size * r, h = r >= 1 ? size / r : size; c.drawImage(im, -w / 2, -h / 2, w, h); }
     else if (emoji) { c.font = size * 0.85 + 'px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(emoji, 0, size * 0.04); }
     else { c.fillStyle = o.color || '#6cf'; c.beginPath(); c.arc(0, 0, size / 2, 0, 7); c.fill(); }
     if (o.hurt) { c.globalCompositeOperation = 'source-atop'; c.fillStyle = 'rgba(255,60,60,.6)'; c.fillRect(-size / 2, -size / 2, size, size); }
