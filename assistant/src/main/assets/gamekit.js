@@ -285,7 +285,7 @@
     if (o.rot) c.rotate(o.rot); if (o.flip) c.scale(-1, 1); if (o.alpha != null) c.globalAlpha = o.alpha;
     if (o.shadow !== false) { c.save(); c.globalAlpha *= 0.3; c.fillStyle = '#000'; c.beginPath(); c.ellipse(0, size * 0.45, size * 0.35, size * 0.1, 0, 0, 7); c.fill(); c.restore(); }
     if (im) { var iw = im.naturalWidth || im.width, ih = im.naturalHeight || im.height, r = iw / ih, w = r >= 1 ? size : size * r, h = r >= 1 ? size / r : size; c.drawImage(im, -w / 2, -h / 2, w, h); }
-    else if (emoji) { c.font = size * 0.85 + 'px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(emoji, 0, size * 0.04); }
+    else if (emoji) { c.fillStyle = '#000'; c.font = size * 0.85 + 'px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(emoji, 0, size * 0.04); }
     else { c.fillStyle = o.color || '#6cf'; c.beginPath(); c.arc(0, 0, size / 2, 0, 7); c.fill(); }
     if (o.hurt) { c.globalCompositeOperation = 'source-atop'; c.fillStyle = 'rgba(255,60,60,.6)'; c.fillRect(-size / 2, -size / 2, size, size); }
     c.restore();

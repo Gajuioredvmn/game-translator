@@ -86,8 +86,8 @@ GK.scene('play', { pausable: true,
     for (const gm of s.gems) { c.fillStyle = gm.v >= 5 ? '#ff5aa5' : gm.v >= 3 ? '#5ab4ff' : '#5be37a'; c.beginPath(); c.moveTo(gm.x - cx, gm.y - cy - 6); c.lineTo(gm.x - cx + 5, gm.y - cy); c.lineTo(gm.x - cx, gm.y - cy + 6); c.lineTo(gm.x - cx - 5, gm.y - cy); c.fill(); }
     for (const e of s.fx) { c.strokeStyle = e.c; c.globalAlpha = e.t / 0.3; c.lineWidth = 6; c.beginPath(); c.arc(e.x - cx, e.y - cy, e.r * (1 - e.t / 0.3 * 0.3), 0, 7); c.stroke(); c.globalAlpha = 1; }
     for (const f of s.foes) { const sz = f.boss ? 100 : 34; GK.sprite(f.boss ? 'boss' : 'enemy_' + f.def.id, f.x - cx, f.y - cy, sz, f.def.emoji, { hurt: f.hit > 0, flip: f.x > s.pl.x }); if (f.boss) GK.bar(f.x - cx - 50, f.y - cy - 64, 100, 8, f.hp / f.max, '#ff5a5a'); }
-    for (const b of s.shots) { c.font = '18px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(b.emoji, b.x - cx, b.y - cy); }
-    for (const w of s.weps) if (w.pts) { const d = wdef(w.id); for (const q of w.pts) { c.font = '26px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(d.emoji, q.x - cx, q.y - cy); } }
+    c.fillStyle = '#000'; for (const b of s.shots) { c.font = '18px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(b.emoji, b.x - cx, b.y - cy); }
+    c.fillStyle = '#000'; for (const w of s.weps) if (w.pts) { const d = wdef(w.id); for (const q of w.pts) { c.font = '26px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(d.emoji, q.x - cx, q.y - cy); } }
     const pl = s.pl; if (!(s.inv > 0 && Math.floor(GK.t * 14) % 2)) GK.sprite('player', GK.W / 2, GK.H / 2, 50, C.player.emoji, { flip: s.face });
     GK.bar(GK.W / 2 - 26, GK.H / 2 + 30, 52, 6, s.hp / s.maxhp, '#4ade80');
     GK.bar(10, GK.H - 22, GK.W - 20, 10, s.xp / s.need, '#5ab4ff');

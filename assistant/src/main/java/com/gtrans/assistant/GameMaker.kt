@@ -540,6 +540,14 @@ GAME DESIGN (it must NOT feel basic):
             "bg, player, boss, enemy_<enemy id>, item_<powerup id>"),
         Tpl("survivor", "割草生存", Regex("割草|倖存者|吸血鬼|survivor|生存遊戲|肉鴿生存", RegexOption.IGNORE_CASE), "拖曳移動，武器自動攻擊，撿寶石升級三選一",
             "bg, player, boss, enemy_<enemy id>"),
+        Tpl("brawler", "橫版動作", Regex("橫版|橫向動作|雙截龍|快打|格鬥|清版|街頭|beat.?em|brawler", RegexOption.IGNORE_CASE), "左邊拖曳移動，按拳頭連段攻擊，集氣放必殺",
+            "bg, player, boss, food, enemy_<enemy id>"),
+        Tpl("platformer", "橫向跳躍", Regex("瑪利|馬力歐|跳躍|平台|platform|跳跳", RegexOption.IGNORE_CASE), "左右鍵移動、右下跳，踩敵人吃金幣衝到終點",
+            "bg, player, goal, coin, powerup, enemy_<enemy id>"),
+        Tpl("match3", "消除益智", Regex("消除|三消|消消|糖果|寶石|match.?3", RegexOption.IGNORE_CASE), "滑動交換相鄰的兩個，三個一樣連線就消除",
+            "bg, bomb, rainbow, tile_<tile id>"),
+        Tpl("runner", "跑酷", Regex("跑酷|地鐵|酷跑|無限奔跑|runner|奔跑", RegexOption.IGNORE_CASE), "左右滑換跑道，上滑跳、下滑滾，閃障礙吃金幣",
+            "bg, player, coin, obstacle_<obstacle id>, item_<powerup id>"),
     )
     private val TPL_SRC = HashMap<String, String>()
     private fun tplSrc(ctx: Context, id: String) = TPL_SRC.getOrPut(id) { ctx.assets.open("templates/$id.js").bufferedReader().use { it.readText() } }
