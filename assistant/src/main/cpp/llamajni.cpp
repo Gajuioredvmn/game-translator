@@ -174,9 +174,31 @@ Java_com_gtrans_assistant_LlamaJni_nativeTemplate(JNIEnv *env, jobject, jlong h,
 
 // 產生回答。prompt 是整段對話；跟上次相同的開頭會沿用，不用重算。
 // 回傳：產生的文字（UTF-8 bytes）；null = 對話太長（Kotlin 端要刪掉舊內容再試）
+static jbyteArray generate_impl(JNIEnv *env, jlong h, jbyteArray prompt_bytes,
+                               jint max_tokens, jfloat temp, jobjectArray stops, jobject cb);
+
+// 引擎丟出 C++ 例外時不要讓整個 App 當掉：接住、記下原因、回傳 null
 JNIEXPORT jbyteArray JNICALL
 Java_com_gtrans_assistant_LlamaJni_nativeGenerate(JNIEnv *env, jobject, jlong h, jbyteArray prompt_bytes,
                                                jint max_tokens, jfloat temp, jobjectArray stops, jobject cb) {
+    g_error.clear();
+    try {
+        return generate_impl(env, h, prompt_bytes, max_tokens, temp, stops, cb);
+    } catch (const std::exception &e) {
+        g_error = std::string("引擎錯誤：") + e.what();
+    } catch (...) {
+        g_error = "引擎錯誤（未知）";
+    }
+    __android_log_print(ANDROID_LOG_ERROR, "llamajni", "%s", g_error.c_str());
+    auto *s = reinterpret_cast<Session *>(h);
+    try { llama_memory_clear(llama_get_memory(s->ctx), true); } catch (...) {}
+    s->past.clear();
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    return nullptr;
+}
+
+static jbyteArray generate_impl(JNIEnv *env, jlong h, jbyteArray prompt_bytes,
+                               jint max_tokens, jfloat temp, jobjectArray stops, jobject cb) {
     auto *s = reinterpret_cast<Session *>(h);
     s->cancel = false;
     std::string prompt = jbytes(env, prompt_bytes);
@@ -236,10 +258,29 @@ Java_com_gtrans_assistant_LlamaJni_nativeMarker(JNIEnv *env, jobject) {
 }
 
 // 帶一張圖的問答：prompt 裡要有一個圖片標記；rgb 是 w*h*3 的像素
+static jbyteArray generate_image_impl(JNIEnv *env, jlong h, jbyteArray prompt_bytes, jbyteArray rgb, jint w, jint hgt,
+                                     jint max_tokens, jfloat temp, jobjectArray stops, jobject cb);
+
 JNIEXPORT jbyteArray JNICALL
 Java_com_gtrans_assistant_LlamaJni_nativeGenerateImage(JNIEnv *env, jobject, jlong h, jbyteArray prompt_bytes,
                                                       jbyteArray rgb, jint w, jint hgt,
                                                       jint max_tokens, jfloat temp, jobjectArray stops, jobject cb) {
+    try {
+        return generate_image_impl(env, h, prompt_bytes, rgb, w, hgt, max_tokens, temp, stops, cb);
+    } catch (const std::exception &e) {
+        g_error = std::string("引擎錯誤：") + e.what();
+    } catch (...) {
+        g_error = "引擎錯誤（未知）";
+    }
+    auto *s = reinterpret_cast<Session *>(h);
+    try { llama_memory_clear(llama_get_memory(s->ctx), true); } catch (...) {}
+    s->past.clear();
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    return nullptr;
+}
+
+static jbyteArray generate_image_impl(JNIEnv *env, jlong h, jbyteArray prompt_bytes, jbyteArray rgb, jint w, jint hgt,
+                                     jint max_tokens, jfloat temp, jobjectArray stops, jobject cb) {
     auto *s = reinterpret_cast<Session *>(h);
     if (!s->mctx) { g_error = "沒有看圖模組"; return nullptr; }
     s->cancel = false;

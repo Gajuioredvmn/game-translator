@@ -126,7 +126,7 @@ class Llama private constructor(private var handle: Long, private val style: Str
         val prompt = (format(listOf(Msg("system", system), Msg("user", user)), false) + special + shown).toByteArray(Charsets.UTF_8)
         crumb("寫長文中（$name，最多 $maxTokens 字）")
         val out = LlamaJni.nativeGenerate(handle, prompt, maxTokens, temp, stops, TextCallback { onPartial(shown + decode(it)) })
-            ?: throw IllegalStateException("內容太長")
+            ?: throw IllegalStateException(LlamaJni.nativeLastError().takeIf { it.startsWith("引擎錯誤") } ?: "內容太長")
         return shown + decode(out)
     }
 
