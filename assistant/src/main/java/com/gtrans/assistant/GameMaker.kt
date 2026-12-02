@@ -205,6 +205,48 @@ object GameMaker {
         if (out.length() > 0) artFile(f).writeText(out.toString())
     }
 
+    /** 試玩：在看不見的瀏覽器載入遊戲、按「開始」，回傳出現的錯誤（在 AI 執行緒呼叫） */
+    fun selfTest(ctx: Context, f: File): List<String> {
+        val found = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val done = java.util.concurrent.CountDownLatch(1)
+        val h = android.os.Handler(android.os.Looper.getMainLooper())
+        var wv: android.webkit.WebView? = null
+        val click = "(function(){try{var all=[].slice.call(document.querySelectorAll('button,[onclick],.btn,a'));" +
+            "var b=all.filter(function(x){return /開始|start|play|開玩/i.test((x.textContent||'')+' '+(x.id||''))})[0];" +
+            "if(b){b.click();setTimeout(function(){var v=b.offsetParent!==null&&getComputedStyle(b).display!=='none'&&getComputedStyle(b).visibility!=='hidden';" +
+            "var p=b.parentElement;while(v&&p&&p!==document.body){var cs=getComputedStyle(p);if(cs.display==='none'||cs.visibility==='hidden'||cs.opacity==='0'){v=false;}p=p.parentElement;}" +
+            "if(v&&document.body.contains(b))AndroidGame.error('按了「'+(b.textContent||'').trim()+'」按鈕後，開始畫面沒有消失（按鈕沒有作用，遊戲沒有開始）');},1500);}" +
+            "else{var c=document.querySelector('canvas');if(c){['pointerdown','pointerup','click'].forEach(function(t){c.dispatchEvent(new MouseEvent(t,{clientX:200,clientY:400,bubbles:true}))});}}" +
+            "}catch(e){AndroidGame.error('測試時出錯：'+e.message)}})()"
+        h.post {
+            runCatching {
+                val w = android.webkit.WebView(ctx.applicationContext)
+                w.settings.javaScriptEnabled = true
+                w.settings.domStorageEnabled = true
+                w.settings.blockNetworkLoads = true
+                w.measure(android.view.View.MeasureSpec.makeMeasureSpec(720, android.view.View.MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec.makeMeasureSpec(1280, android.view.View.MeasureSpec.EXACTLY))
+                w.layout(0, 0, 720, 1280)
+                w.addJavascriptInterface(object {
+                    @android.webkit.JavascriptInterface fun error(m: String) { if (m !in found && found.size < 6) found.add(m.take(300)) }
+                }, "AndroidGame")
+                w.webViewClient = object : android.webkit.WebViewClient() {
+                    var fired = false
+                    override fun onPageFinished(v: android.webkit.WebView, url: String?) {
+                        if (fired) return; fired = true
+                        h.postDelayed({ v.evaluateJavascript(click, null) }, 1000)
+                        h.postDelayed({ done.countDown() }, 4500)
+                    }
+                }
+                w.loadDataWithBaseURL("about:blank", playableHtml(f), "text/html", "utf-8", null)
+                wv = w
+            }.onFailure { done.countDown() }
+        }
+        done.await(20, java.util.concurrent.TimeUnit.SECONDS)
+        h.post { runCatching { wv?.destroy() } }
+        return found.toList()
+    }
+
     /** 給 WebView 或分享用：塞進圖片、按鈕修正、錯誤回報 */
     fun playableHtml(f: File): String {
         val html = f.readText()
@@ -231,7 +273,8 @@ object GameMaker {
         val sys = (if (m == AiModel.GPTOSS) "Reasoning: low\n" else "") + (if (godot) GODOT_SYSTEM else if (art) SYSTEM.replace("- Output ONLY", ART_RULE + "- Output ONLY") else SYSTEM)
         val old = oldFile?.readText()
         // 玩的時候出過錯：一起交給模型修
-        val errNote = errors(oldFile).takeIf { it.isNotEmpty() }?.let { "\nWhen the player ran the game these errors appeared, fix them too:\n" + it.joinToString("\n") } ?: ""
+        val testErrs = if (oldFile != null && !godot) { onStage("🔍 先試玩找問題…"); selfTest(ctx, oldFile) } else emptyList()
+        val errNote = (errors(oldFile) + testErrs).distinct().takeIf { it.isNotEmpty() }?.let { "\nWhen the player ran the game these errors appeared, fix them too:\n" + it.joinToString("\n") } ?: ""
         val tag = if (modify) "🛠️ 改遊戲中…" else if (godot) "🎮 寫 Godot 遊戲中…" else "🎮 寫遊戲中…"
         val lang = if (godot) "gdscript" else "html"
         // 先替模型寫好開頭，不讓它長篇思考、直接寫程式
@@ -269,10 +312,22 @@ object GameMaker {
         val title = rawTitle?.trim()?.replace(Regex("[\\\\/:*?\"<>|]"), "")?.take(20)?.ifEmpty { null } ?: "小遊戲"
         val f = File(dir(ctx), "${title}_${System.currentTimeMillis()}.${if (godot) "gd" else "html"}")
         f.writeText(code)
+        // 自動試玩：載入、按「開始」，有錯就自動修（最多兩輪）
+        if (!godot) for (round in 1..2) {
+            onStage("🔍 自動試玩檢查中…")
+            val errs = selfTest(ctx, f)
+            if (errs.isEmpty()) break
+            onStage("🔧 試玩發現問題，自動修正中（第 $round 次）…")
+            val cur = f.readText()
+            val fixed = runCatching { gen("Here is the current game file:\n```html\n$cur\n```\n\nWhen the game was tested (load the page, then tap the 開始 button) these problems appeared:\n" +
+                errs.joinToString("\n") + "\nFix them so the game starts and runs without errors.\n$PATCH_RULES", 5000, "<<<<<<< SEARCH\n") }.getOrNull()
+                ?.let { applyPatches(cur, it) } ?: break
+            f.writeText(fixed)
+        }
         sp(ctx).edit().putString("last", f.absolutePath).apply()
         editing = true
         if (godot) runCatching { exportGodot(ctx, f) }
-        else runCatching { makeArt(ctx, f, code, oldFile, onStage) }
+        else runCatching { makeArt(ctx, f, f.readText(), oldFile, onStage) }
         return f
     }
 
