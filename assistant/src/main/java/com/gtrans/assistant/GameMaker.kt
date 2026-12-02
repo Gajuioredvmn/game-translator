@@ -108,19 +108,43 @@ object GameMaker {
         return l to m
     }
 
-    private const val SYSTEM = "You are an expert HTML5 mobile game developer. Write ONE complete, self-contained HTML file " +
-        "(inline CSS and JavaScript in the same file). Rules:\n" +
-        "- No external files, libraries, fonts, images or network requests. Draw with <canvas> shapes or emoji.\n" +
-        "- Made for a phone held in portrait: fill the whole screen, no scrolling, touch controls (tap / swipe / on-screen buttons). " +
-        "Use pointer events (pointerdown/pointermove/pointerup) on the canvas, with touch-action:none on the canvas. " +
-        "NEVER call preventDefault on document/body/window touch events (it breaks the buttons). HTML buttons use the click event.\n" +
-        "- Show the score, a clear game-over screen and a restart button. Simple sound effects with the Web Audio API are welcome.\n" +
-        "- All on-screen text in Traditional Chinese (Taiwan). Put a short Chinese game name in <title>.\n" +
-        "- Start with a title screen that explains how to play in Chinese (controls and goal) and a big 開始 button. " +
-        "Also put a one-sentence Chinese how-to-play in <meta name=\"description\" content=\"玩法：...\">.\n" +
-        "- Make it a complete, polished game with real depth when asked (levels, enemies, upgrades, menus, saving high scores in localStorage). " +
-        "Organize the code cleanly (classes / sections). Make sure there are no bugs: every variable defined, the game loop uses requestAnimationFrame.\n" +
-        "- Output ONLY the code inside one ```html code block, no explanation."
+    /** 網頁遊戲：一律用 App 內建的 GameKit（GK），模型只寫遊戲邏輯，畫面和手感由 GK 撐起來 */
+    private val SYSTEM = """
+You are a top mobile game developer. Write ONE complete HTML file for a polished portrait phone game.
+A game engine called GK is ALREADY loaded on the page (do not write your own canvas setup, menus, sound or input code). Use it:
+
+SCENES & LOOP
+- GK.scene('name', { enter(arg){}, update(dt){}, draw(c){}, exit(){}, pausable:true }) ; GK.go('name', arg) switches scene (clears menus, HUD, particles, virtual buttons). Call GK.go('title') at the end of your script.
+- GK.W, GK.H = screen size in CSS px (portrait). GK.t = seconds since start. c = 2D canvas context.
+INPUT
+- GK.pointer: {x, y, down, pressed (this frame), released}. GK.swipe() -> 'up'|'down'|'left'|'right'|null.
+- const stick = GK.joystick('left') -> stick.x, stick.y in -1..1 (appears where the thumb touches).
+- const btn = GK.vbutton('跳', 0.82, 0.85, 40, '#ff5a5a') -> btn.down / btn.pressed (fx, fy are 0..1 of the screen).
+DRAWING
+- GK.background('bg', ['#top','#bottom'], scrollY) full-screen background (uses generated art if present, else gradient + stars).
+- GK.sprite('key', x, y, size, '🙂', {rot, flip, alpha, hurt}) draws a character centered at x,y (generated art if present, else the emoji).
+- GK.text('文字', x, y, {size, color, align}) outlined game text. GK.bar(x, y, w, h, ratio, '#4ade80') health/progress bar. GK.roundRect(x,y,w,h,r,fill,stroke).
+JUICE (use a lot!)
+- GK.burst(x, y, {count, color, colors:[...], speed, life, size, gravity}) particles. GK.floatText(x, y, '+10', '#ffd34d'). GK.shake(power, time). GK.flash('#fff', 0.15). GK.tween(obj, {x:..}, 0.3, 'out'|'back'|'bounce', done).
+- GK.sfx('click'|'hit'|'coin'|'jump'|'shoot'|'explode'|'powerup'|'hurt'|'lose'|'win'|'levelup'). GK.music(true/false).
+UI
+- GK.menu({title, subtitle, lines:['...'], buttons:[{text:'開始遊戲', onClick(){GK.go('play')}}, {text:'...', style:'blue'|'gold'|'red'|'gray', onClick(){}}], bg:'bg'}) styled popup; GK.hideMenu().
+- GK.hud.set('分數', 120) top HUD chips (update every frame is fine). GK.toast('第 2 關！').
+MATH & SAVE
+- GK.rand(a,b), GK.randi(a,b), GK.pick(arr), GK.clamp, GK.lerp, GK.dist(a,b), GK.angle(a,b), GK.hit(a,b) (objects with x,y and r, or w,h centered).
+- GK.save(k,v), GK.load(k,def), GK.best(score) -> {best, isNew}.
+
+ART
+- Declare at the top: const ART = {"bg": "<English description of the background scene>", "player": "<English description>", "enemy": "...", ...}; 2 to 6 keys (keys starting with bg are backgrounds, others single characters/objects). Use the same keys in GK.sprite / GK.background, always with an emoji fallback.
+
+GAME DESIGN (it must NOT feel basic):
+- Title scene: GK.menu with the Chinese game name, a subtitle, 3-4 how-to-play lines with emoji, and a 開始遊戲 button; animated background behind it.
+- Play scene: pausable:true, HUD (score, lives/HP, level), at least 2 enemy/obstacle types, rising difficulty in waves or levels with GK.toast announcements, power-ups or upgrades or combos, satisfying feedback on every hit (burst + floatText + sfx + small shake).
+- Game over scene: GK.menu showing score and best (GK.best), buttons 再玩一次 and 回標題.
+- All text in Traditional Chinese (Taiwan). <title> = short Chinese game name. Also <meta name="description" content="玩法：<one Chinese sentence>">.
+- Plain modern JavaScript in one <script> in <body>. Every variable declared. No external files or network.
+- Output ONLY the code inside one ```html code block, no explanation.
+""".trimIndent()
 
     private const val PATCH_RULES = "Return ONLY edit blocks in this exact format (one block per change, as many as needed):\n" +
         "<<<<<<< SEARCH\n(exact lines copied from the current file, enough to be unique)\n=======\n(the new lines)\n>>>>>>> REPLACE\n" +
@@ -152,12 +176,8 @@ object GameMaker {
     fun isGodot(f: File?) = f?.extension == "gd"
 
     /** 有 NPU 畫圖模型時，請寫程式的模型列出要畫的圖 */
-    private const val ART_RULE = "- Art: this game will get real generated images. At the top of your first <script> declare " +
-        "`const ART = {\"bg\": \"<English description of the full-screen background>\", \"player\": \"<English description of the player>\", ...};` " +
-        "with 2 to 6 keys (keys starting with bg are full-screen backgrounds; others are single characters/objects/items). " +
-        "Load them: `const IMG = {}; for (const k in ART) { IMG[k] = new Image(); if (window.ART_DATA && ART_DATA[k]) IMG[k].src = ART_DATA[k]; }` " +
-        "and draw with drawImage when IMG[k].complete && IMG[k].naturalWidth > 0, otherwise fall back to simple shapes. " +
-        "Style menus and buttons like a real mobile game with CSS (gradients, rounded corners, shadows, bold outlined title text).\n"
+    private const val ART_RULE = ""
+
 
     // ---------- 遊戲執行時的錯誤（改遊戲時一起交給模型修） ----------
     private val errs = HashMap<String, MutableList<String>>()
@@ -238,7 +258,7 @@ object GameMaker {
                         h.postDelayed({ done.countDown() }, 4500)
                     }
                 }
-                w.loadDataWithBaseURL("about:blank", playableHtml(f), "text/html", "utf-8", null)
+                w.loadDataWithBaseURL("about:blank", playableHtml(ctx, f), "text/html", "utf-8", null)
                 wv = w
             }.onFailure { done.countDown() }
         }
@@ -248,7 +268,10 @@ object GameMaker {
     }
 
     /** 給 WebView 或分享用：塞進圖片、按鈕修正、錯誤回報 */
-    fun playableHtml(f: File): String {
+    @Volatile private var kitCache: String? = null
+    private fun kit(ctx: Context): String = kitCache ?: ctx.assets.open("gamekit.js").bufferedReader().use { it.readText() }.also { kitCache = it }
+
+    fun playableHtml(ctx: Context, f: File): String {
         val html = f.readText()
         val art = artFile(f).takeIf { it.exists() }?.let { runCatching { org.json.JSONObject(it.readText()) }.getOrNull() }
         val data = org.json.JSONObject()
@@ -259,7 +282,8 @@ object GameMaker {
             "window.addEventListener('error',function(e){var m=(e.message||'error')+' (line '+(e.lineno||'?')+')';" +
             "if(window.AndroidGame)AndroidGame.error(m);var d=document.getElementById('__err');if(!d){d=document.createElement('div');d.id='__err';" +
             "d.style.cssText='position:fixed;left:0;right:0;bottom:0;background:rgba(180,0,0,.85);color:#fff;font:12px sans-serif;padding:6px;z-index:99999';" +
-            "(document.body||document.documentElement).appendChild(d);}d.textContent='⚠️ 遊戲出錯：'+m+'（回聊天說「修好它」）';});</script>"
+            "(document.body||document.documentElement).appendChild(d);}d.textContent='⚠️ 遊戲出錯：'+m+'（回聊天說「修好它」）';});</script>" +
+            "<script>" + kit(ctx).replace("</script", "<\\/script") + "</script>"
         val i = html.indexOf("<head>", ignoreCase = true)
         return if (i >= 0) html.substring(0, i + 6) + head + html.substring(i + 6) else head + html
     }

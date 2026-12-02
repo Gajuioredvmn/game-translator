@@ -42,7 +42,7 @@ class GameActivity : Activity() {
             addJavascriptInterface(object {
                 @android.webkit.JavascriptInterface fun error(m: String) { GameMaker.reportError(f, m) }
             }, "AndroidGame")
-            loadDataWithBaseURL("about:blank", GameMaker.playableHtml(f), "text/html", "utf-8", null)
+            loadDataWithBaseURL("about:blank", GameMaker.playableHtml(this, f), "text/html", "utf-8", null)
         }
         web = w
         root.addView(w, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -61,7 +61,7 @@ class GameActivity : Activity() {
                     put(MediaStore.Downloads.MIME_TYPE, "text/html")
                 }
                 val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)!!
-                contentResolver.openOutputStream(uri)!!.use { it.write(GameMaker.playableHtml(f).toByteArray()) }
+                contentResolver.openOutputStream(uri)!!.use { it.write(GameMaker.playableHtml(this, f).toByteArray()) }
                 Toast.makeText(this, "已存到「下載」資料夾", Toast.LENGTH_SHORT).show()
                 startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/html")
                     .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "分享遊戲"))
