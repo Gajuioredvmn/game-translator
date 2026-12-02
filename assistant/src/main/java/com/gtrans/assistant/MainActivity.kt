@@ -73,6 +73,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Thread { AiModel.cleanupRemoved(applicationContext); ModelStore.upgradeToFast(applicationContext) }.start()
+        Llama.crumbFile = java.io.File(filesDir, "crumb.txt")
         reportLastExit()
         speaker = Speaker(this)
         buildUi()
@@ -115,7 +116,20 @@ class MainActivity : Activity() {
             else -> null
         } ?: return@runCatching
         val pss = if (info.pss > 0) "，當時用了約 ${info.pss / 1024 / 1024} GB" else ""
-        val msg = ChatMsg(false, "⚠️ 上次 App 跳出去的原因：$why$pss。${info.description?.take(120) ?: ""}")
+        // 當時 AI 正在做什麼
+        val crumb = runCatching { java.io.File(filesDir, "crumb.txt").readText() }.getOrNull()?.let { "\n當時正在：$it" } ?: ""
+        // 引擎當掉：從系統留下的紀錄找出錯的地方
+        var where = ""
+        if (info.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE) runCatching {
+            val raw = info.traceInputStream?.use { it.readBytes() } ?: return@runCatching
+            java.io.File(filesDir, "last_crash.bin").writeBytes(raw)
+            val txt = String(raw, Charsets.ISO_8859_1)
+            val hits = Regex("[ -~]{6,}").findAll(txt).map { it.value.trim() }
+                .filter { Regex("ASSERT|abort|Abort|\\.cpp:|\\.c:|signal|SIG[A-Z]+|llama|ggml", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+                .distinct().take(4).toList()
+            if (hits.isNotEmpty()) where = "\n錯誤紀錄：" + hits.joinToString(" / ").take(300)
+        }
+        val msg = ChatMsg(false, "⚠️ 上次 App 跳出去的原因：$why$pss。${info.description?.take(80) ?: ""}$crumb$where")
         val log = ChatLog.load(this); log.add(msg); ChatLog.save(this, log)
     }
 

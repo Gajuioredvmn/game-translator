@@ -4,6 +4,8 @@ package com.gtrans.assistant
  * llama.cpp 引擎（跑 GGUF 模型，例如 Inkling 2 Mini）。只能在同一條背景執行緒使用。
  */
 class Llama private constructor(private var handle: Long, private val style: String?) : AutoCloseable {
+    /** 模型檔名（當掉時顯示用） */
+    var name = ""
 
     fun interface TextCallback { fun onText(utf8: ByteArray) }
 
@@ -74,6 +76,7 @@ class Llama private constructor(private var handle: Long, private val style: Str
         val cb = TextCallback { b ->
             if (think) onPartial(answerOf(raw(b)) ?: "（認真想中…）") else onPartial(decode(b))
         }
+        crumb("回答中（$name，最多 $maxTokens 字）")
         val out = LlamaJni.nativeGenerate(handle, prompt, maxTokens, temp, stops, cb) ?: return null
         return if (think) (answerOf(raw(out)) ?: decode(out)) else decode(out)
     }
@@ -121,6 +124,7 @@ class Llama private constructor(private var handle: Long, private val style: Str
      */
     fun write(system: String, user: String, maxTokens: Int, temp: Float, special: String, shown: String, onPartial: (String) -> Unit): String {
         val prompt = (format(listOf(Msg("system", system), Msg("user", user)), false) + special + shown).toByteArray(Charsets.UTF_8)
+        crumb("寫長文中（$name，最多 $maxTokens 字）")
         val out = LlamaJni.nativeGenerate(handle, prompt, maxTokens, temp, stops, TextCallback { onPartial(shown + decode(it)) })
             ?: throw IllegalStateException("內容太長")
         return shown + decode(out)
@@ -151,14 +155,19 @@ class Llama private constructor(private var handle: Long, private val style: Str
     }
 
     companion object {
+        /** 當掉時知道正在做什麼：寫進一個小檔案，下次開 App 顯示 */
+        @Volatile var crumbFile: java.io.File? = null
+        fun crumb(s: String) { runCatching { crumbFile?.writeText(s + " @" + java.text.SimpleDateFormat("HH:mm:ss").format(java.util.Date())) } }
+
         fun load(path: String, style: String? = null, maxCtx: Int = 8192): Llama {
+            crumb("載入模型 " + java.io.File(path).name + "（記憶 $maxCtx）")
             // Snapdragon 8 Elite：6 顆效能核心給 AI 用
             val threads = (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 6)
             // 記憶體（RAM）不夠建立對話時，改用比較短的對話記憶再試
             var err = ""
             for (ctxLen in intArrayOf(16384, 8192, 4096, 2048).filter { it <= maxCtx }) {
                 val h = LlamaJni.nativeLoad(path, ctxLen, threads)
-                if (h != 0L) return Llama(h, style)
+                if (h != 0L) { crumb("模型已載入 " + java.io.File(path).name); return Llama(h, style).also { it.name = java.io.File(path).name } }
                 err = LlamaJni.nativeLastError()
                 if (!err.contains("記憶體")) break
                 System.gc()

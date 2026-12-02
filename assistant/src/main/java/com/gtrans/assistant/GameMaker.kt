@@ -282,13 +282,14 @@ object GameMaker {
         val codeHead = if (godot) "```gdscript\n# 遊戲名稱：" else
             "```html\n<!DOCTYPE html>\n<html lang=\"zh-Hant\">\n<head>\n<meta charset=\"utf-8\">\n" +
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,user-scalable=no\">\n<title>"
+        val t0 = System.currentTimeMillis()
         fun gen(user: String, maxTok: Int, head: String = codeHead): String {
             onStage(tag)
             running = l
             try {
                 return clean(l.write(sys, user, maxTok, 0.4f, special, head) { p ->
                     val code = clean(p)
-                    onStage(if (code.isBlank()) "🤔 先想想怎麼做…" else "$tag 已寫 ${code.count { it == '\n' }} 行（${m.label.substringBefore('（')}，大遊戲要十幾分鐘）")
+                    onStage(if (code.isBlank()) "🤔 先想想怎麼做…" else "$tag 已寫 ${code.count { it == '\n' }} 行，${(System.currentTimeMillis() - t0) / 1000} 秒（約 300 行會完成，按 ■ 可停止）")
                 })
             } finally { running = null }
         }
@@ -304,7 +305,8 @@ object GameMaker {
                 "Apply the change, fix any bugs you notice, and return the COMPLETE updated file.", 9000))
             if (code == null) throw IllegalStateException("這次沒改成功，換個說法再試一次（一次改一件事比較容易成功）")
         } else {
-            code = ext(gen("Make this game (request in Chinese): $request", 12000))
+            code = ext(gen("Make this game (request in Chinese): $request\nKeep the code compact (about 250-400 lines) so it finishes quickly; " +
+                "the player can ask for more features later.", 7000))
                 ?: throw IllegalStateException("沒寫出完整的遊戲程式，再說一次試試（可以先做簡單版，再一步一步說要加什麼）")
         }
         val rawTitle = if (godot) Regex("#\\s*遊戲名稱[:：]\\s*(.+)").find(code)?.groupValues?.get(1)
@@ -320,7 +322,7 @@ object GameMaker {
             onStage("🔧 試玩發現問題，自動修正中（第 $round 次）…")
             val cur = f.readText()
             val fixed = runCatching { gen("Here is the current game file:\n```html\n$cur\n```\n\nWhen the game was tested (load the page, then tap the 開始 button) these problems appeared:\n" +
-                errs.joinToString("\n") + "\nFix them so the game starts and runs without errors.\n$PATCH_RULES", 5000, "<<<<<<< SEARCH\n") }.getOrNull()
+                errs.joinToString("\n") + "\nFix them so the game starts and runs without errors.\n$PATCH_RULES", 2500, "<<<<<<< SEARCH\n") }.getOrNull()
                 ?.let { applyPatches(cur, it) } ?: break
             f.writeText(fixed)
         }
