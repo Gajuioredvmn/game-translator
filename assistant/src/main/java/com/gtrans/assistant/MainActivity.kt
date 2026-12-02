@@ -328,6 +328,15 @@ class MainActivity : Activity() {
                 return
             }
         }
+        // 全力模式：「全部打開」「開啟全力模式」／「關閉全力模式」
+        if (audio == null && image == null) Regex("^(請)?(幫我)?(開啟|打開|開|啟動|解放|關閉|關掉|關)(全部功能|所有功能|全力模式|全力|全部智慧|最強模式)[。！!]?$|^(全部打開|全開|火力全開)[。！!]?$")
+            .find(text.trim())?.let { mt ->
+                val on = !Regex("^(請)?(幫我)?(關閉|關掉|關)").containsMatchIn(text.trim())
+                val u = ChatMsg(true, text); messages.add(u); addBubble(u)
+                val r = ChatMsg(false, setFullMode(on)); messages.add(r); addBubble(r)
+                scrollDown(); ChatLog.save(this, messages)
+                return
+            }
         // 手動換模型：「換成 GPT」「用 Gemma 26B 回答」「換回自動」
         if (audio == null && image == null) Regex("^(請)?(換成|換回|換到|改用|切換到|切換成|切換|用)\\s*(自動|gemma\\s*26b?|26b|gpt-?oss|gpt|north|寫程式的|e4b|快速|12b)(模型)?(來)?(回答)?[。！!]?$", RegexOption.IGNORE_CASE)
             .find(text.trim())?.let { mt ->
@@ -952,6 +961,27 @@ class MainActivity : Activity() {
         })
     }
 
+    /** 全力模式開關；回傳要顯示的說明 */
+    private fun setFullMode(on: Boolean): String {
+        Prefs.setFull(this, on)
+        if (!on) return "好，關閉全力模式：平常用快的模型，難題才換大腦。"
+        Prefs.setDual(this, true)
+        Prefs.setForced(this, null)
+        Prefs.setWeb(this, true)
+        val smart = Prefs.smartNames(this)
+        return buildString {
+            append("🚀 全力模式開啟：\n")
+            append("• 每個問題都交給最聰明的大腦，寫程式數學給 North／GPT-OSS，其他給 Gemma 26B\n")
+            append("• 大腦會先深入思考再回答（比較慢，第一次換模型要載入約半分鐘）\n")
+            append("• 允許上網查詢（每次查之前還是會先問你）\n")
+            append("• 做遊戲會自動配圖、自動試玩修錯\n")
+            if (smart.isEmpty()) append("⚠️ 還沒有下載大模型，請到「設定 → 模型管理」下載 Gemma 26B 或 GPT-OSS\n")
+            else append("可用的大腦：$smart\n")
+            if (Prefs.model(this@MainActivity) != AiModel.E4B) append("建議主要模型選 E4B，比較不會記憶體不夠\n")
+            append("打電話、傳訊息、刪除、付款相關的確認不會關掉。說「關閉全力模式」恢復。")
+        }
+    }
+
     private fun note(parent: LinearLayout, s: String) {
         parent.addView(TextView(this).apply {
             text = s; textSize = 13f; setTextColor(0xFF667085.toInt()); setLineSpacing(0f, 1.2f)
@@ -996,6 +1026,11 @@ class MainActivity : Activity() {
         // ---- 模型（每個都可以單獨下載、卸載）----
         section(col, "模型管理")
         note(col, "每個模型都可以單獨下載、刪除。聊天只會用你選的那一個 AI 模型；聲紋模型是給「只聽我的聲音」用的。")
+        col.addView(Switch(this).apply {
+            text = "🚀 全力模式：每題都用最聰明的大腦，並先深入思考（比較慢）"
+            isChecked = Prefs.full(this@MainActivity)
+            setOnCheckedChangeListener { _, v -> setFullMode(v); showSettings() }
+        })
         col.addView(Switch(this).apply {
             text = "雙模型：平常用 E4B（反應快），難題自動換大腦"
             isChecked = Prefs.dual(this@MainActivity)

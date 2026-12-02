@@ -78,12 +78,15 @@ class Llama private constructor(private var handle: Long, private val style: Str
         return if (think) (answerOf(raw(out)) ?: decode(out)) else decode(out)
     }
 
+    /** 一次回答最多寫幾個字（全力模式要留空間給思考） */
+    @Volatile var maxChat = 1536
+
     /** 聊天：會記住前面的對話；太長就自動丟掉最舊的 */
     fun chat(system: String, user: String, think: Boolean = false, onPartial: (String) -> Unit): String {
         history.add(Msg("user", user))
         while (true) {
             val msgs = listOf(Msg("system", system)) + history
-            val r = run(msgs, if (think) 2560 else 1536, 0.7f, think, onPartial)
+            val r = run(msgs, if (think) 2560 else maxChat, 0.7f, think, onPartial)
             if (r != null) {
                 history.add(Msg("assistant", r))
                 return r

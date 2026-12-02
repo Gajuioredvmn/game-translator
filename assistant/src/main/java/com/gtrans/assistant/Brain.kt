@@ -34,7 +34,16 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
     fun llamaOrNull(): Llama? = llama
     /** llama.cpp 用：同一段對話固定同一份系統指令，前面算過的才能沿用（不然每句都要從頭重算） */
     private var sysCache: String? = null
-    private fun sys(): String = sysCache ?: ((if (model == AiModel.GPTOSS) "Reasoning: low\n" else "") + systemPrompt(ctx)).also { sysCache = it }
+    private fun sys(): String {
+        val full = Prefs.full(ctx)
+        // 全力模式：GPT-OSS 想深一點；Gemma 4 打開思考
+        val head = when (model) {
+            AiModel.GPTOSS -> if (full) "Reasoning: high\n" else "Reasoning: low\n"
+            AiModel.GEMMA26 -> if (full) "<|think|>\n" else ""
+            else -> ""
+        }
+        return head + (sysCache ?: systemPrompt(ctx).also { sysCache = it })
+    }
 
     var backendName = ""
         private set
@@ -160,6 +169,7 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
             if (audio != null) throw IllegalStateException("這個模型不能聽聲音")
             if (model == AiModel.LFM8B) return lfmTranslated(l, text, onPartial)
             val think = false
+            l.maxChat = if (Prefs.full(ctx)) 4096 else 1536
             return tidy(l.chat(sys(), text, think) { onPartial(tidy(it)) }).trim()
         }
         if (needReset || conv == null) { needReset = false; newConversation() }

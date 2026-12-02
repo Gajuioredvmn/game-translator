@@ -31,7 +31,7 @@ object Assistant {
     /** 這個問題要不要交給「難題模型」 */
     fun isHard(ctx: Context, text: String): Boolean =
         Prefs.dualActive(ctx) && when (Prefs.forced(ctx)) {
-            null -> looksHard(text) || Adventure.active(ctx)
+            null -> Prefs.full(ctx) || looksHard(text) || Adventure.active(ctx)
             "fast" -> false
             else -> true
         }

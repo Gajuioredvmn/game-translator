@@ -191,6 +191,9 @@ object Prefs {
     fun setSpeak(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("speak", v).apply()
 
     /** 雙模型：平常用 E4B（快），難題自動換 12B */
+    /** 全力模式：每題都交給最聰明的大腦、讓它先深入思考（比較慢） */
+    fun full(ctx: Context): Boolean = sp(ctx).getBoolean("full", false)
+    fun setFull(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("full", v).apply()
     fun dual(ctx: Context): Boolean = sp(ctx).getBoolean("dual", true)
     fun setDual(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("dual", v).apply()
     private val CODE = Regex("程式|程式碼|code|python|javascript|kotlin|java|html|css|sql|bug|演算法|數學|計算|算式|方程|微積分|機率|證明|邏輯|推理|謎題", RegexOption.IGNORE_CASE)
