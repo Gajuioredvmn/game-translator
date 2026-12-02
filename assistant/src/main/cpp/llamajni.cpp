@@ -121,7 +121,7 @@ Java_com_gtrans_assistant_LlamaJni_nativeLoad(JNIEnv *env, jobject, jstring path
     // 省記憶體：模型檔用對映的方式讀（系統缺記憶體時可以先丟掉、需要再從儲存空間讀回來，
     // 不會因此把 App 殺掉）；MoE 專家只在用到時才讀；不另外複製一份重排過的權重
     mp.load_mode = LLAMA_LOAD_MODE_MMAP;
-    mp.lazy_mode = LLAMA_LAZY_MODE_ON;
+    mp.lazy_mode = LLAMA_LAZY_MODE_OFF; // 「用到才讀」在長題目時會讓引擎當掉，關掉
     mp.use_extra_bufts = false;
     std::string p = jstr(env, path);
     s->model = llama_model_load_from_file(p.c_str(), mp);

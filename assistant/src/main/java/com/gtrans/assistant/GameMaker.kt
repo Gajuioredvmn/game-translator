@@ -260,7 +260,7 @@ MATH & SAVE
 - GK.rand(a,b), GK.randi(a,b), GK.pick(arr), GK.clamp, GK.lerp, GK.dist(a,b), GK.angle(a,b), GK.hit(a,b) (objects with x,y and r, or w,h centered).
 - GK.save(k,v), GK.load(k,def), GK.best(score) -> {best, isNew}.
 - Object lists: keep your own arrays (declare them with let at the top), or GK.add(obj,'enemy') / GK.group('enemy') / GK.remove(obj,'enemy').
-- NEVER add <script src=...> (no libraries exist offline). Do not draw outside scenes: all drawing happens in draw(c).
+- NEVER define your own GK object or stub (GK already exists and is complete). NEVER add <script src=...> (no libraries exist offline). ART descriptions must be in English. Do not draw outside scenes: all drawing happens in draw(c).
 
 ART
 - Declare at the top: const ART = {"bg": "<English description of the background scene>", "player": "<English description>", "enemy": "...", ...}; 2 to 6 keys (keys starting with bg are backgrounds, others single characters/objects). Use the same keys in GK.sprite / GK.background, always with an emoji fallback.
@@ -443,9 +443,46 @@ GAME DESIGN (it must NOT feel basic):
     @Volatile private var kitCache: String? = null
     private fun kit(ctx: Context): String = kitCache ?: ctx.assets.open("gamekit.js").bufferedReader().use { it.readText() }.also { kitCache = it }
 
+    /**
+     * 修掉模型常犯、會讓遊戲整個打不開的錯：
+     * - 自己又寫了一個假的 GK（蓋掉內建引擎）→ 刪掉
+     * - 外部程式庫 <script src=http…>（離線載不到）→ 刪掉
+     * - 忘了在最後 GK.go('title') 開始遊戲 → 補上
+     */
+    fun sanitize(html0: String): String {
+        var html = html0.replace(Regex("<script[^>]+src=[\"']https?://[^>]*>\\s*</script>", RegexOption.IGNORE_CASE), "")
+        while (true) {
+            val m = Regex("(?:const|let|var)\\s+GK\\s*=\\s*\\{").find(html) ?: break
+            var i = m.range.last; var depth = 0; var end = -1
+            var q: Char? = null
+            while (i < html.length) {
+                val ch = html[i]
+                if (q != null) { if (ch == '\\') i++ else if (ch == q) q = null }
+                else when (ch) {
+                    '"', '\'', '`' -> q = ch
+                    '{' -> depth++
+                    '}' -> { depth--; if (depth == 0) { end = i; break } }
+                }
+                i++
+            }
+            if (end < 0) break
+            var e = end + 1
+            while (e < html.length && (html[e] == ';' || html[e] == ' ')) e++
+            html = html.substring(0, m.range.first) + "/* 已移除模型自己寫的 GK，改用內建引擎 */" + html.substring(e)
+        }
+        // 也不能把引擎的功能換掉（GK.scene = … 之類）
+        html = html.replace(Regex("(?m)^\\s*GK\\s*=\\s*(?=\\{)"), "window.__fakeGK = ")
+        // 保險：頁面載完還沒進任何場景，就自動進第一個場景（title 優先）
+        val first = Regex("GK\\.scene\\(\\s*['\"]([^'\"]+)").findAll(html).map { it.groupValues[1] }.toList()
+        val start = first.firstOrNull { it == "title" } ?: first.firstOrNull()
+        val k = html.lastIndexOf("</script>", ignoreCase = true)
+        if (start != null && k > 0) html = html.substring(0, k) +
+            "\n;window.addEventListener('load',function(){setTimeout(function(){if(window.GK&&GK.current&&!GK.current())GK.go('$start');},50);});\n" + html.substring(k)
+        return html
+    }
+
     fun playableHtml(ctx: Context, f: File): String {
-        // 模型有時會亂加外部程式庫（離線載不到、還會拖慢）：拿掉
-        val html = f.readText().replace(Regex("<script[^>]+src=[\"']https?://[^>]*>\\s*</script>", RegexOption.IGNORE_CASE), "")
+        val html = sanitize(f.readText())
         val art = artFile(f).takeIf { it.exists() }?.let { runCatching { org.json.JSONObject(it.readText()) }.getOrNull() }
         val data = org.json.JSONObject()
         art?.keys()?.forEach { k -> art.optJSONObject(k)?.optString("img")?.let { data.put(k, it) } }
@@ -567,7 +604,7 @@ GAME DESIGN (it must NOT feel basic):
             else Regex("<title>(.*?)</title>", RegexOption.IGNORE_CASE).find(code)?.groupValues?.get(1)
         val title = rawTitle?.trim()?.replace(Regex("[\\\\/:*?\"<>|]"), "")?.take(20)?.ifEmpty { null } ?: "小遊戲"
         val f = File(dir(ctx), "${title}_${System.currentTimeMillis()}.${if (godot) "gd" else "html"}")
-        f.writeText(code)
+        f.writeText(if (godot) code else sanitize(code))
         // 自動試玩：載入、按「開始」，有錯就自動修（最多兩輪）
         if (!godot && !sp(ctx).getBoolean("skip_autofix", false)) for (round in 1..2) {
             onStage("🔍 自動試玩檢查中…")
