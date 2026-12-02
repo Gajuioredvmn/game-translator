@@ -539,12 +539,12 @@ class WakeService : Service() {
                     say(if (modify) "好，我來改，等我一下" else "好，開始做遊戲，大概要幾分鐘，做好會自動打開")
                     val h = android.os.Handler(mainLooper)
                     Assistant.worker.execute {
-                        val r = runCatching { GameMaker.build(this, cmd, modify) { st -> h.post { updateNote(st) } } }
+                        val r = runCatching { GameMaker.build(this, cmd, modify, kind == GameMaker.Kind.GODOT) { st -> h.post { updateNote(st) } } }
                         h.post {
                             Assistant.busy = false
                             updateNote(idleNote())
                             r.onSuccess { f ->
-                                log("🎮 「${GameMaker.titleOf(f)}」${if (modify) "改好了" else "做好了"}！點這裡開始玩\n" + GameMaker.howTo(f).let { if (it.isNotEmpty()) "$it\n" else "" } + "想調整就直接說，例如「球太快」「加音效」；說「不改了」結束修改。")
+                                log("🎮 「${GameMaker.titleOf(f)}」${if (modify) "改好了" else "做好了"}！點這裡開始玩\n" + GameMaker.howTo(f).let { if (it.isNotEmpty()) "$it\n" else "" } + (if (GameMaker.isGodot(f)) "📦 Godot 專案已存到「下載」資料夾：${GameMaker.titleOf(f)}_Godot.zip。打開 Godot 編輯器 →「匯入」選這個 zip → 執行。\n" else "") + "想調整就直接說，例如「球太快」「加音效」；說「不改了」結束修改。")
                                 say("遊戲${if (modify) "改" else "做"}好了，打開給你玩")
                                 GameMaker.play(this, f)
                             }.onFailure { e -> log("⚠️ ${e.message}"); say(e.message ?: "沒做成功") }

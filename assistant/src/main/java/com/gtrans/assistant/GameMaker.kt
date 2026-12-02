@@ -11,7 +11,7 @@ import java.io.File
  * - 「玩遊戲」再打開最近做的遊戲；「不改了」結束修改
  */
 object GameMaker {
-    enum class Kind { MAKE, MODIFY, PLAY, END, INFO, HOWTO }
+    enum class Kind { MAKE, MODIFY, PLAY, END, INFO, HOWTO, GODOT }
 
     private val MAKE = Regex("(做|寫|製作|設計|弄|開發|生成?|來)(一個|一款|個|款)?.{0,12}(小遊戲|遊戲)|(小遊戲|遊戲).{0,3}(做|寫)(一個|個|一款)")
     private val NOT_MAKE = Regex("文字冒險|冒險|角色扮演|跑團")
@@ -29,7 +29,7 @@ object GameMaker {
     /** 用在 INFO：說明可以做什麼 */
     const val INFO_TEXT = "🎮 我可以幫你做手機上玩的 2D 遊戲（完全離線）：打磚塊、貪吃蛇、俄羅斯方塊、太空射擊、平台跳躍、塔防、" +
         "簡化版橫向格鬥（像雙截龍那種）都可以。\n直接說「幫我做一個打磚塊」就開始做（要幾分鐘），做好會自動打開；" +
-        "之後說「球太快」「加第二關」「加音效」就能改。"
+        "之後說「球太快」「加第二關」「加音效」就能改。\n想要 Godot 版就說「用 Godot 做一個打磚塊」，會做成 Godot 4 專案存到「下載」資料夾。"
     /** 做好的遊戲要怎麼稱呼（給 FOLLOW 用） */
     var followName = ""
 
@@ -51,6 +51,8 @@ object GameMaker {
         if (PLAY.matches(t) && last(ctx) != null) return Kind.PLAY
         if (HOWTO.containsMatchIn(t) && t.length <= 20 && last(ctx) != null && !Regex("文字冒險|冒險").containsMatchIn(t)) return Kind.HOWTO
         if (NOT_MAKE.containsMatchIn(t)) return null
+        val gd = Regex("godot|戈多", RegexOption.IGNORE_CASE).containsMatchIn(t)
+        if (gd && Regex("做|寫|製作|來|要|想|用").containsMatchIn(t) && !INFO.containsMatchIn(t)) { talkUntil = now + 300_000; return Kind.GODOT }
         if (INFO.containsMatchIn(t)) { talkUntil = now + 300_000; return Kind.INFO }
         if (MAKE.containsMatchIn(t)) { talkUntil = now + 300_000; return Kind.MAKE }
         // 「幫我做打磚塊」「我要雙截龍」：有做的意思＋遊戲名稱
@@ -65,6 +67,13 @@ object GameMaker {
 
     fun play(ctx: Context, f: File? = last(ctx)) {
         if (f == null) return
+        if (isGodot(f)) {
+            // Godot 遊戲：打開 Godot 編輯器（專案 zip 已在「下載」資料夾）
+            val i = ctx.packageManager.getLaunchIntentForPackage("org.godotengine.editor.v4")
+            if (i != null) ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            else android.widget.Toast.makeText(ctx, "請先安裝 Godot 編輯器（Google Play 搜尋 Godot Editor 4）", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
         ctx.startActivity(Intent(ctx, GameActivity::class.java).putExtra("path", f.absolutePath)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
@@ -125,16 +134,34 @@ object GameMaker {
         return s.replace(Regex("<\\|[A-Za-z_0-9]+\\|>"), "")
     }
 
+    private const val GODOT_SYSTEM = "You are an expert Godot 4 (GDScript 2.0) game developer. Write ONE complete script file main.gd " +
+        "that is attached to the root Node2D of the only scene. Rules:\n" +
+        "- Godot 4 syntax only (e.g. @onready, func _process(delta), Callable, signal.connect(...), TileMap-free). Never use Godot 3 syntax.\n" +
+        "- No external assets: no images, sounds or other scenes. Build everything in code: draw with _draw() and queue_redraw(), " +
+        "create Label/Button nodes with .new() and add_child(). Use randf()/randi() for randomness.\n" +
+        "- Portrait phone screen 720x1280 (use get_viewport_rect().size). Touch controls: handle InputEventScreenTouch / InputEventScreenDrag " +
+        "and also InputEventMouseButton / InputEventMouseMotion in _input(event).\n" +
+        "- Title screen with how-to-play text and a 開始 button, score display, game-over screen with restart. " +
+        "All on-screen text in Traditional Chinese (a CJK font is already set globally).\n" +
+        "- Line 1: `# 遊戲名稱：<short Chinese name>`, line 2: `# 玩法：<one Chinese sentence>`, then `extends Node2D`.\n" +
+        "- Make sure there are no errors: declare every variable with var, correct indentation with tabs.\n" +
+        "- Output ONLY the code inside one ```gdscript code block, no explanation."
+
+    fun isGodot(f: File?) = f?.extension == "gd"
+
     /** 在 AI 執行緒呼叫：做新遊戲或改目前的遊戲，回傳存好的檔案 */
-    fun build(ctx: Context, request: String, modify: Boolean, onStage: (String) -> Unit): File {
+    fun build(ctx: Context, request: String, modify: Boolean, godotNew: Boolean = false, onStage: (String) -> Unit): File {
         val (l, m) = pickLlama(ctx, onStage)
-        val sys = (if (m == AiModel.GPTOSS) "Reasoning: low\n" else "") + SYSTEM
         val oldFile = if (modify) last(ctx) else null
+        val godot = if (modify) isGodot(oldFile) else godotNew
+        val sys = (if (m == AiModel.GPTOSS) "Reasoning: low\n" else "") + (if (godot) GODOT_SYSTEM else SYSTEM)
         val old = oldFile?.readText()
-        val tag = if (modify) "🛠️ 改遊戲中…" else "🎮 寫遊戲中…"
+        val tag = if (modify) "🛠️ 改遊戲中…" else if (godot) "🎮 寫 Godot 遊戲中…" else "🎮 寫遊戲中…"
+        val lang = if (godot) "gdscript" else "html"
         // 先替模型寫好開頭，不讓它長篇思考、直接寫程式
         val special = if (m == AiModel.GPTOSS) "<|channel|>final<|message|>" else ""
-        val codeHead = "```html\n<!DOCTYPE html>\n<html lang=\"zh-Hant\">\n<head>\n<meta charset=\"utf-8\">\n" +
+        val codeHead = if (godot) "```gdscript\n# 遊戲名稱：" else
+            "```html\n<!DOCTYPE html>\n<html lang=\"zh-Hant\">\n<head>\n<meta charset=\"utf-8\">\n" +
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,user-scalable=no\">\n<title>"
         fun gen(user: String, maxTok: Int, head: String = codeHead): String {
             onStage(tag)
@@ -146,31 +173,99 @@ object GameMaker {
                 })
             } finally { running = null }
         }
-        var html: String? = null
+        fun ext(out: String) = if (godot) extractGd(out) else extract(out)
+        var code: String? = null
         if (old != null) {
             // 改遊戲：只寫要改的地方（快很多，遊戲再大也改得動）
-            val out = runCatching { gen("Here is the current game file:\n```html\n$old\n```\n\nThe player asks for this change (in Chinese): $request\n" +
+            val out = runCatching { gen("Here is the current game file:\n```$lang\n$old\n```\n\nThe player asks for this change (in Chinese): $request\n" +
                 "Apply the change and fix any bugs you notice.\n$PATCH_RULES", 6000, "<<<<<<< SEARCH\n") }.getOrNull()
-            html = out?.let { applyPatches(old, it) }
+            code = out?.let { applyPatches(old, it, godot) }
             // 改不上去：遊戲不大的話整個重寫
-            if (html == null && old.length < 14000) html = extract(gen("Here is the current game:\n```html\n$old\n```\n\nThe player asks for this change (in Chinese): $request\n" +
-                "Apply the change, fix any bugs you notice, and return the COMPLETE updated HTML file.", 9000))
-            if (html == null) throw IllegalStateException("這次沒改成功，換個說法再試一次（一次改一件事比較容易成功）")
+            if (code == null && old.length < 14000) code = ext(gen("Here is the current game:\n```$lang\n$old\n```\n\nThe player asks for this change (in Chinese): $request\n" +
+                "Apply the change, fix any bugs you notice, and return the COMPLETE updated file.", 9000))
+            if (code == null) throw IllegalStateException("這次沒改成功，換個說法再試一次（一次改一件事比較容易成功）")
         } else {
-            html = extract(gen("Make this game (request in Chinese): $request", 12000))
+            code = ext(gen("Make this game (request in Chinese): $request", 12000))
                 ?: throw IllegalStateException("沒寫出完整的遊戲程式，再說一次試試（可以先做簡單版，再一步一步說要加什麼）")
         }
-        val title = Regex("<title>(.*?)</title>", RegexOption.IGNORE_CASE).find(html)?.groupValues?.get(1)?.trim()
-            ?.replace(Regex("[\\\\/:*?\"<>|]"), "")?.take(20)?.ifEmpty { null } ?: "小遊戲"
-        val f = File(dir(ctx), "${title}_${System.currentTimeMillis()}.html")
-        f.writeText(html)
+        val rawTitle = if (godot) Regex("#\\s*遊戲名稱[:：]\\s*(.+)").find(code)?.groupValues?.get(1)
+            else Regex("<title>(.*?)</title>", RegexOption.IGNORE_CASE).find(code)?.groupValues?.get(1)
+        val title = rawTitle?.trim()?.replace(Regex("[\\\\/:*?\"<>|]"), "")?.take(20)?.ifEmpty { null } ?: "小遊戲"
+        val f = File(dir(ctx), "${title}_${System.currentTimeMillis()}.${if (godot) "gd" else "html"}")
+        f.writeText(code)
         sp(ctx).edit().putString("last", f.absolutePath).apply()
         editing = true
+        if (godot) runCatching { exportGodot(ctx, f) }
         return f
     }
 
+    /** 抓出 GDScript；不像完整程式就回傳 null */
+    private fun extractGd(s: String): String? {
+        val a = s.indexOf("# 遊戲名稱").takeIf { it >= 0 } ?: s.indexOf("extends ").takeIf { it >= 0 } ?: return null
+        val c = s.substring(a).substringBefore("```").trimEnd()
+        return c.takeIf { it.contains("extends Node2D") && it.contains("func ") } 
+    }
+
+    /** 做成 Godot 4 專案 zip，存到「下載」資料夾；回傳檔名 */
+    fun exportGodot(ctx: Context, f: File): String {
+        val title = titleOf(f)
+        val project = """config_version=5
+
+[application]
+
+config/name="$title"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.3", "Mobile")
+
+[autoload]
+
+CjkFont="*res://cjk_font.gd"
+
+[display]
+
+window/size/viewport_width=720
+window/size/viewport_height=1280
+window/handheld/orientation=1
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+
+[input_devices]
+
+pointing/emulate_mouse_from_touch=true
+
+[rendering]
+
+renderer/rendering_method="mobile"
+"""
+        val scene = """[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://main.gd" id="1"]
+
+[node name="Main" type="Node2D"]
+script = ExtResource("1")
+"""
+        // 中文字型：用手機系統字型（Godot 內建字型沒有中文）
+        val font = "extends Node\n\nfunc _enter_tree() -> void:\n" +
+            "\tvar f := SystemFont.new()\n" +
+            "\tf.font_names = PackedStringArray([\"Noto Sans CJK TC\", \"Noto Sans TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", \"PingFang TC\", \"sans-serif\"])\n" +
+            "\tThemeDB.fallback_font = f\n"
+        val bytes = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(bytes).use { z ->
+            fun put(name: String, text: String) { z.putNextEntry(java.util.zip.ZipEntry("$title/$name")); z.write(text.toByteArray()); z.closeEntry() }
+            put("project.godot", project); put("main.tscn", scene); put("main.gd", f.readText()); put("cjk_font.gd", font)
+        }
+        val name = "${title}_Godot.zip"
+        val cv = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
+            put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/zip")
+        }
+        val uri = ctx.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)!!
+        ctx.contentResolver.openOutputStream(uri)!!.use { it.write(bytes.toByteArray()) }
+        return name
+    }
+
     /** 套用「SEARCH／REPLACE」修改；一個都沒套上就回傳 null */
-    private fun applyPatches(old: String, out: String): String? {
+    private fun applyPatches(old: String, out: String, godot: Boolean = false): String? {
         val re = Regex("<{5,}\\s*SEARCH\\s*\\n([\\s\\S]*?)\\n={5,}\\s*\\n([\\s\\S]*?)\\n?>{5,}\\s*REPLACE")
         var cur = old; var ok = 0
         for (mt in re.findAll(out)) {
@@ -184,7 +279,7 @@ object GameMaker {
             for (s in 0..lines.size - fl.size) if (fl.indices.all { lines[s + it].trim() == fl[it] }) { hit = s; break }
             if (hit >= 0) { cur = (lines.take(hit) + repl.split('\n') + lines.drop(hit + fl.size)).joinToString("\n"); ok++ }
         }
-        return if (ok > 0 && cur.contains("<script", true)) cur else null
+        return if (ok > 0 && (if (godot) cur.contains("extends") else cur.contains("<script", true))) cur else null
     }
 
     /** 從模型的回答抓出 HTML；沒寫完、不像程式就回傳 null */
@@ -205,6 +300,7 @@ object GameMaker {
     /** 遊戲裡寫的玩法（<meta name="description">） */
     fun howTo(f: File?): String {
         val html = runCatching { f?.readText() }.getOrNull() ?: return ""
+        if (isGodot(f)) return Regex("#\\s*玩法[:：]\\s*(.+)").find(html)?.groupValues?.get(1)?.trim()?.let { "玩法：$it" } ?: ""
         return Regex("<meta\\s+name=[\"']description[\"']\\s+content=[\"']([^\"']*)[\"']", RegexOption.IGNORE_CASE).find(html)?.groupValues?.get(1)?.trim() ?: ""
     }
 

@@ -379,11 +379,11 @@ class MainActivity : Activity() {
                     val bv = addBubble(r); scrollDown()
                     markBusy(true)
                     worker.execute {
-                        val res = runCatching { GameMaker.build(this, text, modify) { st -> main.post { bv.text = st; setStatus(st) } } }
+                        val res = runCatching { GameMaker.build(this, text, modify, kind == GameMaker.Kind.GODOT) { st -> main.post { bv.text = st; setStatus(st) } } }
                         main.post {
                             res.onSuccess { f ->
                                 r.text = "🎮 「${GameMaker.titleOf(f)}」${if (modify) "改好了" else "做好了"}！點這裡開始玩\n" +
-                                    GameMaker.howTo(f).let { if (it.isNotEmpty()) "$it\n" else "" } +
+                                    GameMaker.howTo(f).let { if (it.isNotEmpty()) "$it\n" else "" } + (if (GameMaker.isGodot(f)) "📦 Godot 專案已存到「下載」資料夾：${GameMaker.titleOf(f)}_Godot.zip。打開 Godot 編輯器 →「匯入」選這個 zip → 執行。\n" else "") +
                                     "想調整就直接說，例如「球太快」「加音效」「難一點」；說「不改了」結束修改。"
                                 bv.text = r.text
                                 bv.setOnClickListener { GameMaker.play(this, f) }
