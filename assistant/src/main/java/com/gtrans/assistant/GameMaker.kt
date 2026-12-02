@@ -147,6 +147,14 @@ object GameMaker {
         "🎮 上次做的遊戲（${req.lineSequence().first().take(20)}）寫到第 ${code.count { it == '\n' }} 行就中斷了。說「繼續做」會從斷掉的地方接著寫；說「不做了」放棄。"
     }
 
+    /** 自動修正時引擎當掉：提醒，並且之後先不自動修（改成你說「修好它」才修） */
+    fun fixNote(ctx: Context): String? {
+        val p = sp(ctx).getString("fixing", null) ?: return null
+        sp(ctx).edit().remove("fixing").remove("art_pending").putBoolean("skip_autofix", true).apply()
+        val f = File(p).takeIf { it.exists() } ?: return null
+        return "🎮「${titleOf(f)}」程式寫好了，但自動試玩修錯時 AI 引擎當掉。遊戲可能有錯：說「修好它」再修一次（之後改成你說了才修）。點這裡開始玩"
+    }
+
     /** 畫圖時被關掉的遊戲：提醒（只提醒一次） */
     fun artNote(ctx: Context): String? {
         val p = sp(ctx).getString("art_pending", null) ?: return null
@@ -495,6 +503,8 @@ GAME DESIGN (it must NOT feel basic):
         fun gen(user: String, maxTok: Int, head: String = codeHead, save: Boolean = false): String {
             onStage(tag)
             running = l
+            // 每次都從乾淨的狀態開始算（避免沿用上次的記憶時引擎出錯）
+            runCatching { l.newChat() }
             // 卡住偵測：讀完題目後 4 分鐘都沒寫出新東西就停掉
             var lastLen = 0
             var lastGrow = System.currentTimeMillis()
@@ -547,17 +557,19 @@ GAME DESIGN (it must NOT feel basic):
         val f = File(dir(ctx), "${title}_${System.currentTimeMillis()}.${if (godot) "gd" else "html"}")
         f.writeText(code)
         // 自動試玩：載入、按「開始」，有錯就自動修（最多兩輪）
-        if (!godot) for (round in 1..2) {
+        if (!godot && !sp(ctx).getBoolean("skip_autofix", false)) for (round in 1..2) {
             onStage("🔍 自動試玩檢查中…")
             val errs = selfTest(ctx, f)
             if (errs.isEmpty()) break
             onStage("🔧 試玩發現問題，自動修正中（第 $round 次）…")
+            sp(ctx).edit().putString("fixing", f.absolutePath).commit()
             val cur = f.readText()
             val fixed = runCatching { gen("Here is the current game file:\n```html\n$cur\n```\n\nWhen the game was tested (load the page, then tap the 開始 button) these problems appeared:\n" +
                 errs.joinToString("\n") + "\nFix them so the game starts and runs without errors.\n$PATCH_RULES", 2500, "<<<<<<< SEARCH\n") }.getOrNull()
                 ?.let { applyPatches(cur, it) } ?: break
             f.writeText(fixed)
         }
+        sp(ctx).edit().remove("fixing").apply()
         sp(ctx).edit().putString("last", f.absolutePath).apply()
         editing = true
         // 程式寫好了：清掉「中斷進度」（之後畫圖被關掉也不會叫你重寫）

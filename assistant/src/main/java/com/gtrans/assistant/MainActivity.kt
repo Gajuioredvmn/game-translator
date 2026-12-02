@@ -76,6 +76,7 @@ class MainActivity : Activity() {
         Llama.crumbFile = java.io.File(filesDir, "crumb.txt")
         reportLastExit()
         // 上次做到一半的遊戲：提醒可以接著做
+        GameMaker.fixNote(this)?.let { n -> runCatching { val log = ChatLog.load(this); log.add(ChatMsg(false, n)); ChatLog.save(this, log) } }
         GameMaker.artNote(this)?.let { n -> runCatching { val log = ChatLog.load(this); log.add(ChatMsg(false, n)); ChatLog.save(this, log) } }
         GameMaker.unfinishedNote(this)?.let { n -> runCatching { val log = ChatLog.load(this); if (log.lastOrNull()?.text != n) { log.add(ChatMsg(false, n)); ChatLog.save(this, log) } } }
         speaker = Speaker(this)
@@ -129,7 +130,7 @@ class MainActivity : Activity() {
             val txt = String(raw, Charsets.ISO_8859_1)
             val all = Regex("[ -~]{6,}").findAll(txt).map { it.value.trim() }.distinct().toList()
             // 先找最有用的：GGML 斷言、原始碼位置、記憶體不足
-            val key = all.filter { Regex("GGML|ggml_|llama_|\\.cpp:\\d|\\.c:\\d|failed|out of memory|bad_alloc|Abort message", RegexOption.IGNORE_CASE).containsMatchIn(it) && !it.contains("art::") }
+            val key = all.filter { Regex("GGML|ggml_|llama_|\\.cpp:\\d|\\.c:\\d|\\.h:\\d|failed|out of memory|bad_alloc|terminat|exception|assert|error", RegexOption.IGNORE_CASE).containsMatchIn(it) && !it.contains("art::") && !it.startsWith("[anon") }
             val hits = (key.take(3) + all.filter { Regex("SIG[A-Z]+").containsMatchIn(it) }.take(1)).distinct()
             if (hits.isNotEmpty()) where = "\n錯誤紀錄：" + hits.joinToString(" / ").take(300)
         }
