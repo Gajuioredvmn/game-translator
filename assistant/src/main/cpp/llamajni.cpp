@@ -127,8 +127,6 @@ Java_com_gtrans_assistant_LlamaJni_nativeLoad(JNIEnv *env, jobject, jstring path
     cp.n_threads = n_threads;
     cp.n_threads_batch = n_threads + 2; // 讀題目（prefill）多用兩顆核心
     cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO; // 手機上省記憶體、長對話較快
-    cp.type_k = GGML_TYPE_Q8_0; // 對話記憶壓縮成一半大小（長度不變）
-    cp.type_v = GGML_TYPE_Q8_0;
     s->ctx = llama_init_from_model(s->model, cp);
     if (!s->ctx) { // 有些模型不支援壓縮快取：退回一般設定再試
         cp.type_k = GGML_TYPE_F16; cp.type_v = GGML_TYPE_F16;

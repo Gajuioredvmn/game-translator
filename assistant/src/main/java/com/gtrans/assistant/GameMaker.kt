@@ -413,13 +413,34 @@ GAME DESIGN (it must NOT feel basic):
         fun gen(user: String, maxTok: Int, head: String = codeHead, save: Boolean = false): String {
             onStage(tag)
             running = l
+            // 卡住偵測：讀完題目後 4 分鐘都沒寫出新東西就停掉
+            var lastLen = 0
+            var lastGrow = System.currentTimeMillis()
+            var stuck = false
+            val dog = Thread {
+                try {
+                    while (true) {
+                        Thread.sleep(5000)
+                        if (System.currentTimeMillis() - lastGrow > 300_000L) { stuck = true; l.cancel(); break }
+                    }
+                } catch (_: InterruptedException) {}
+            }.apply { isDaemon = true; start() }
             try {
-                return clean(l.write(sys, user, maxTok, 0.4f, special, head) { p ->
+                val out = clean(l.write(sys, user, maxTok, 0.4f, special, head) { p ->
+                    if (p.length > lastLen) { lastLen = p.length; lastGrow = System.currentTimeMillis() }
                     if (save) saveProgress(ctx, request, godot, p)
                     val code = clean(p)
                     onStage(if (code.isBlank()) "🤔 先想想怎麼做…" else "$tag 已寫 ${code.count { it == '\n' }} 行，${(System.currentTimeMillis() - t0) / 1000} 秒（約 300 行會完成，按 ■ 可停止）")
                 })
-            } finally { running = null }
+                if (stuck) throw IllegalStateException("stuck")
+                return out
+            } catch (e: Throwable) {
+                if (stuck) {
+                    markCrash(ctx, m) // 下次做遊戲先用別的模型
+                    throw IllegalStateException("${m.label.substringBefore('（')} 卡住了（5 分鐘沒有進度），已停止。再說一次就會改用其他模型來寫")
+                }
+                throw e
+            } finally { running = null; dog.interrupt() }
         }
         fun ext(out: String) = if (godot) extractGd(out) else extract(out)
         var code: String? = null
