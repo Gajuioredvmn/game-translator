@@ -138,8 +138,11 @@ object GameMaker {
         if (System.currentTimeMillis() - o.optLong("t") > 12 * 3600_000L) { f.delete(); return null }
         Triple(o.getString("req"), o.optBoolean("godot"), o.getString("code"))
     }.getOrNull()
-    /** 開 App 時提醒用 */
+    /** 開 App 時提醒用（同一次中斷只提醒一次） */
     fun unfinishedNote(ctx: Context): String? = unfinished(ctx)?.let { (req, _, code) ->
+        val t = runCatching { org.json.JSONObject(progFile(ctx).readText()).optLong("t") }.getOrDefault(0L)
+        if (sp(ctx).getLong("noted_t", 0L) == t) return null
+        sp(ctx).edit().putLong("noted_t", t).apply()
         "🎮 上次做的遊戲（${req.lineSequence().first().take(20)}）寫到第 ${code.count { it == '\n' }} 行就中斷了。說「繼續做」會從斷掉的地方接著寫；說「不做了」放棄。"
     }
 
@@ -160,6 +163,8 @@ object GameMaker {
 
     /** 選寫程式的模型（一次只留一個大模型在記憶體） */
     private fun pickLlama(ctx: Context, onStage: (String) -> Unit): Pair<Llama, AiModel> {
+        // GPT-OSS 之前當掉是引擎的錯（已修好），把它的紀錄清掉一次
+        if (!sp(ctx).getBoolean("reset_v2", false)) sp(ctx).edit().remove("crash_${AiModel.GPTOSS.id}").putBoolean("reset_v2", true).apply()
         val ready = CODERS.filter { ModelStore.isReady(ctx, it) }
         // 在這支手機當過的模型排到最後
         val m = (ready.filter { crashes(ctx, it) == 0 } + ready.filter { crashes(ctx, it) > 0 }).firstOrNull()
@@ -169,7 +174,12 @@ object GameMaker {
         Assistant.brain?.let { b -> if (b.model == m) b.llamaOrNull()?.let { return it to m } }
         Assistant.brain?.let { b -> if (b.model in CODERS) b.llamaOrNull()?.let { return it to b.model } }
         unload()
-        onStage("🎮 載入寫程式的模型（約半分鐘）…")
+        // 手機剩的記憶體不夠：提醒先關掉其他 App（不然寫到一半會被系統關掉）
+        val mi = android.app.ActivityManager.MemoryInfo().also { ctx.getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(it) }
+        val needGb = m.file(ctx).length() / 1e9 + 2.5
+        val freeGb = mi.availMem / 1e9
+        if (freeGb < needGb) onStage("⚠️ 手機可用記憶體只剩 %.1f GB（這個模型要約 %.0f GB），建議先關掉其他 App 或遊戲，不然可能寫到一半被系統關掉…".format(freeGb, needGb))
+        else onStage("🎮 載入寫程式的模型（約半分鐘）…")
         // 騰出記憶體：畫圖引擎、照片工具、冒險模型、難題大腦都先關掉
         runCatching { NpuDream.stop() }
         runCatching { PhotoTools.release() }
