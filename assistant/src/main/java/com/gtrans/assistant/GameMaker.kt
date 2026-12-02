@@ -166,7 +166,6 @@ object GameMaker {
         try {
             runCatching { unload() }
             sp(ctx).edit().putString("art_pending", f.absolutePath).commit()
-            artFile(f).delete()
             makeArt(ctx, f, f.readText(), null) { st -> onStage(st); GameBuildService.update(app, st) }
             sp(ctx).edit().remove("art_pending").apply()
             ok = true
@@ -313,11 +312,25 @@ GAME DESIGN (it must NOT feel basic):
         if (!NpuDream.anyReady(ctx)) return
         val body = Regex("const\\s+ART\\s*=\\s*(\\{[\\s\\S]*?\\})\\s*;").find(code)?.groupValues?.get(1) ?: return
         val want = runCatching { org.json.JSONObject(body) }.getOrNull() ?: return
-        val old = prev?.let { artFile(it) }?.takeIf { it.exists() }?.let { runCatching { org.json.JSONObject(it.readText()) }.getOrNull() }
+        // 之前畫過的（同一個遊戲上次畫到一半、或改版前的）可以沿用
+        fun readArt(x: File?) = x?.let { artFile(it) }?.takeIf { it.exists() }?.let { runCatching { org.json.JSONObject(it.readText()) }.getOrNull() }
+        val old = readArt(f) ?: readArt(prev)
         val out = org.json.JSONObject()
         val keys = want.keys().asSequence().take(6).toList()
+        fun save() = runCatching { artFile(f).writeText(out.toString()) }
+        fun enc(b: android.graphics.Bitmap, bg: Boolean): String {
+            val side = if (bg) 640 else 256
+            val sc = side.toFloat() / maxOf(b.width, b.height)
+            val small = android.graphics.Bitmap.createScaledBitmap(b, maxOf(1, (b.width * sc).toInt()), maxOf(1, (b.height * sc).toInt()), true)
+            val bos = java.io.ByteArrayOutputStream()
+            if (bg) small.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, bos) else small.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bos)
+            if (small !== b) small.recycle()
+            return (if (bg) "data:image/jpeg;base64," else "data:image/png;base64,") + android.util.Base64.encodeToString(bos.toByteArray(), android.util.Base64.NO_WRAP)
+        }
         // 寫程式的模型先關掉，讓出記憶體給畫圖
         if (coder != null) unload()
+        System.gc()
+        // 第一步：只用畫圖引擎把每張圖畫出來（每畫完一張就存，被關掉也不會白畫）
         keys.forEachIndexed { i, k ->
             val desc = want.optString(k).take(200)
             val reuse = old?.optJSONObject(k)?.takeIf { it.optString("d") == desc }
@@ -327,21 +340,50 @@ GAME DESIGN (it must NOT feel basic):
             val prompt = "2D game art, illustration, vibrant colors, $desc" +
                 if (bg) ", game background scenery, no characters, no text" else ", single game sprite, full body, centered, plain white background, no text"
             runCatching {
-                var b = NpuDream.generate(ctx, prompt, 20, light = true)
-                if (!bg && ModelStore.isReady(ctx, AiModel.RMBG)) b = PhotoTools.cutoutBitmap(ctx, b)
-                val side = if (bg) 640 else 256
-                val sc = side.toFloat() / maxOf(b.width, b.height)
-                val small = android.graphics.Bitmap.createScaledBitmap(b, (b.width * sc).toInt(), (b.height * sc).toInt(), true)
-                val bos = java.io.ByteArrayOutputStream()
-                if (bg) small.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, bos)
-                else small.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bos)
-                (if (bg) "data:image/jpeg;base64," else "data:image/png;base64,") +
-                    android.util.Base64.encodeToString(bos.toByteArray(), android.util.Base64.NO_WRAP)
-            }.onSuccess { out.put(k, org.json.JSONObject().put("d", desc).put("img", it)) }
+                val b = NpuDream.generate(ctx, prompt, 20, light = true)
+                // 角色先存 512 的原圖，等一下再去背
+                val data = if (bg) enc(b, true) else {
+                    val sc = 512f / maxOf(b.width, b.height)
+                    val m = if (sc < 1f) android.graphics.Bitmap.createScaledBitmap(b, (b.width * sc).toInt(), (b.height * sc).toInt(), true) else b
+                    val bos = java.io.ByteArrayOutputStream(); m.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bos)
+                    if (m !== b) m.recycle()
+                    "data:image/png;base64," + android.util.Base64.encodeToString(bos.toByteArray(), android.util.Base64.NO_WRAP)
+                }
+                b.recycle()
+                data
+            }.onSuccess { out.put(k, org.json.JSONObject().put("d", desc).put("img", it).put("cut", bg)); save() }
+            System.gc()
         }
+        // 第二步：關掉畫圖引擎，再一張一張去背（兩個不同時佔記憶體）
         runCatching { NpuDream.stop() }
+        System.gc()
+        if (ModelStore.isReady(ctx, AiModel.RMBG)) keys.forEach { k ->
+            val o = out.optJSONObject(k) ?: return@forEach
+            if (o.optBoolean("cut")) return@forEach
+            onStage("✂️ 角色去背：$k")
+            runCatching {
+                val raw = android.util.Base64.decode(o.getString("img").substringAfter(","), android.util.Base64.DEFAULT)
+                val b = android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size)
+                val c = PhotoTools.cutoutBitmap(ctx, b)
+                val data = enc(c, false)
+                b.recycle(); if (c !== b) c.recycle()
+                data
+            }.onSuccess { o.put("img", it).put("cut", true); save() }
+            System.gc()
+        }
         runCatching { PhotoTools.release() }
-        if (out.length() > 0) artFile(f).writeText(out.toString())
+        // 沒去背的角色縮小成 256
+        keys.forEach { k ->
+            val o = out.optJSONObject(k) ?: return@forEach
+            if (o.optBoolean("cut") || k.startsWith("bg", true)) return@forEach
+            runCatching {
+                val raw = android.util.Base64.decode(o.getString("img").substringAfter(","), android.util.Base64.DEFAULT)
+                val b = android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size)
+                if (maxOf(b.width, b.height) > 256) o.put("img", enc(b, false))
+                b.recycle()
+            }
+        }
+        if (out.length() > 0) save()
     }
 
     /** 試玩：在看不見的瀏覽器載入遊戲、按「開始」，回傳出現的錯誤（在 AI 執行緒呼叫） */
