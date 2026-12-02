@@ -82,6 +82,9 @@ object PhotoTools {
     }
 
     // ---------- 去背 ----------
+    /** 給做遊戲用：把角色圖去背 */
+    fun cutoutBitmap(ctx: Context, b: Bitmap): Bitmap = cutout(ctx, b) {}
+
     private fun cutout(ctx: Context, input: Bitmap, onStage: (String) -> Unit): Bitmap {
         onStage("✂️ 去背中…")
         val s = session(ctx, AiModel.RMBG)

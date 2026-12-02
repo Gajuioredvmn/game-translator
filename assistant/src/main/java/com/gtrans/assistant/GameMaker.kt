@@ -15,7 +15,7 @@ object GameMaker {
 
     private val MAKE = Regex("(做|寫|製作|設計|弄|開發|生成?|來)(一個|一款|個|款)?.{0,12}(小遊戲|遊戲)|(小遊戲|遊戲).{0,3}(做|寫)(一個|個|一款)")
     private val NOT_MAKE = Regex("文字冒險|冒險|角色扮演|跑團")
-    private val MOD = Regex("改|調|加|減|太快|太慢|太難|太簡單|太小|太大|換|變|修|壞|bug|不能|沒反應|錯誤|顏色|音效|聲音|難度|分數|關卡|速度|按鈕|操作|背景|角色|敵人|生命|血", RegexOption.IGNORE_CASE)
+    private val MOD = Regex("進不去|卡住|打不開|沒有反應|按了|黑屏|當掉|不動|沒動|改|調|加|減|太快|太慢|太難|太簡單|太小|太大|換|變|修|壞|bug|不能|沒反應|錯誤|顏色|音效|聲音|難度|分數|關卡|速度|按鈕|操作|背景|角色|敵人|生命|血", RegexOption.IGNORE_CASE)
     private val NOT_MOD = Regex("提醒|行事曆|鬧鐘|簡訊|LINE|line|電話|打給|音量|螢幕|黑屏|筆記|記住")
     private val PLAY = Regex("^(玩|開|打開|開始玩|再玩|繼續玩|玩一下)(剛剛的|剛才的|那個)?(小遊戲|遊戲|它)?[。！!]?$")
     private val HOWTO = Regex("怎麼玩|如何玩|怎樣玩|要怎麼玩|玩法|怎麼操作|如何操作|操作方式|遊戲規則")
@@ -61,7 +61,8 @@ object GameMaker {
         if (now < talkUntil && !editing && t.length <= 18) FOLLOW.matchEntire(t)?.let { m ->
             followName = m.groupValues[4].trim(); talkUntil = now + 300_000; return Kind.MAKE
         }
-        if (editing && last(ctx) != null && t.length <= 80 && MOD.containsMatchIn(t) && !NOT_MOD.containsMatchIn(t)) return Kind.MODIFY
+        val recent = (last(ctx)?.lastModified() ?: 0L) > now - 3_600_000L
+        if ((editing || recent) && last(ctx) != null && t.length <= 80 && MOD.containsMatchIn(t) && !NOT_MOD.containsMatchIn(t)) return Kind.MODIFY
         return null
     }
 
@@ -111,7 +112,8 @@ object GameMaker {
         "(inline CSS and JavaScript in the same file). Rules:\n" +
         "- No external files, libraries, fonts, images or network requests. Draw with <canvas> shapes or emoji.\n" +
         "- Made for a phone held in portrait: fill the whole screen, no scrolling, touch controls (tap / swipe / on-screen buttons). " +
-        "Use touchstart/touchmove/touchend with preventDefault, and also support mouse.\n" +
+        "Use pointer events (pointerdown/pointermove/pointerup) on the canvas, with touch-action:none on the canvas. " +
+        "NEVER call preventDefault on document/body/window touch events (it breaks the buttons). HTML buttons use the click event.\n" +
         "- Show the score, a clear game-over screen and a restart button. Simple sound effects with the Web Audio API are welcome.\n" +
         "- All on-screen text in Traditional Chinese (Taiwan). Put a short Chinese game name in <title>.\n" +
         "- Start with a title screen that explains how to play in Chinese (controls and goal) and a big 開始 button. " +
@@ -149,13 +151,87 @@ object GameMaker {
 
     fun isGodot(f: File?) = f?.extension == "gd"
 
+    /** 有 NPU 畫圖模型時，請寫程式的模型列出要畫的圖 */
+    private const val ART_RULE = "- Art: this game will get real generated images. At the top of your first <script> declare " +
+        "`const ART = {\"bg\": \"<English description of the full-screen background>\", \"player\": \"<English description of the player>\", ...};` " +
+        "with 2 to 6 keys (keys starting with bg are full-screen backgrounds; others are single characters/objects/items). " +
+        "Load them: `const IMG = {}; for (const k in ART) { IMG[k] = new Image(); if (window.ART_DATA && ART_DATA[k]) IMG[k].src = ART_DATA[k]; }` " +
+        "and draw with drawImage when IMG[k].complete && IMG[k].naturalWidth > 0, otherwise fall back to simple shapes. " +
+        "Style menus and buttons like a real mobile game with CSS (gradients, rounded corners, shadows, bold outlined title text).\n"
+
+    // ---------- 遊戲執行時的錯誤（改遊戲時一起交給模型修） ----------
+    private val errs = HashMap<String, MutableList<String>>()
+    fun reportError(f: File, msg: String) = synchronized(errs) {
+        val l = errs.getOrPut(f.absolutePath) { mutableListOf() }
+        if (msg !in l && l.size < 6) l.add(msg.take(300))
+    }
+    fun errors(f: File?): List<String> = synchronized(errs) { f?.let { errs[it.absolutePath]?.toList() } ?: emptyList() }
+
+    // ---------- 遊戲圖片（NPU 畫） ----------
+    fun artFile(f: File) = File(f.path + ".art.json")
+
+    /** 讀出程式裡的 ART 清單，用 NPU 畫圖；角色去背。之前畫過一樣描述的就沿用 */
+    private fun makeArt(ctx: Context, f: File, code: String, prev: File?, onStage: (String) -> Unit) {
+        if (!NpuDream.anyReady(ctx)) return
+        val body = Regex("const\\s+ART\\s*=\\s*(\\{[\\s\\S]*?\\})\\s*;").find(code)?.groupValues?.get(1) ?: return
+        val want = runCatching { org.json.JSONObject(body) }.getOrNull() ?: return
+        val old = prev?.let { artFile(it) }?.takeIf { it.exists() }?.let { runCatching { org.json.JSONObject(it.readText()) }.getOrNull() }
+        val out = org.json.JSONObject()
+        val keys = want.keys().asSequence().take(6).toList()
+        // 寫程式的模型先關掉，讓出記憶體給畫圖
+        if (coder != null) unload()
+        keys.forEachIndexed { i, k ->
+            val desc = want.optString(k).take(200)
+            val reuse = old?.optJSONObject(k)?.takeIf { it.optString("d") == desc }
+            if (reuse != null) { out.put(k, reuse); return@forEachIndexed }
+            onStage("🎨 畫遊戲圖片 ${i + 1}/${keys.size}：$k（第一次要啟動畫圖引擎）")
+            val bg = k.startsWith("bg", true)
+            val prompt = "2D game art, illustration, vibrant colors, $desc" +
+                if (bg) ", game background scenery, no characters, no text" else ", single game sprite, full body, centered, plain white background, no text"
+            runCatching {
+                var b = NpuDream.generate(ctx, prompt, 20)
+                if (!bg && ModelStore.isReady(ctx, AiModel.RMBG)) b = PhotoTools.cutoutBitmap(ctx, b)
+                val side = if (bg) 640 else 256
+                val sc = side.toFloat() / maxOf(b.width, b.height)
+                val small = android.graphics.Bitmap.createScaledBitmap(b, (b.width * sc).toInt(), (b.height * sc).toInt(), true)
+                val bos = java.io.ByteArrayOutputStream()
+                if (bg) small.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, bos)
+                else small.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bos)
+                (if (bg) "data:image/jpeg;base64," else "data:image/png;base64,") +
+                    android.util.Base64.encodeToString(bos.toByteArray(), android.util.Base64.NO_WRAP)
+            }.onSuccess { out.put(k, org.json.JSONObject().put("d", desc).put("img", it)) }
+        }
+        runCatching { NpuDream.stop() }
+        if (out.length() > 0) artFile(f).writeText(out.toString())
+    }
+
+    /** 給 WebView 或分享用：塞進圖片、按鈕修正、錯誤回報 */
+    fun playableHtml(f: File): String {
+        val html = f.readText()
+        val art = artFile(f).takeIf { it.exists() }?.let { runCatching { org.json.JSONObject(it.readText()) }.getOrNull() }
+        val data = org.json.JSONObject()
+        art?.keys()?.forEach { k -> art.optJSONObject(k)?.optString("img")?.let { data.put(k, it) } }
+        val head = "<script>window.ART_DATA=" + data.toString() + ";" +
+            "window.addEventListener('touchend',function(e){setTimeout(function(){if(!e.defaultPrevented)return;var t=e.changedTouches&&e.changedTouches[0];if(!t)return;" +
+            "var el=document.elementFromPoint(t.clientX,t.clientY);var b=el&&(el.closest?el.closest('button,a,[onclick]'):el);if(b&&b.click)b.click();},0);},true);" +
+            "window.addEventListener('error',function(e){var m=(e.message||'error')+' (line '+(e.lineno||'?')+')';" +
+            "if(window.AndroidGame)AndroidGame.error(m);var d=document.getElementById('__err');if(!d){d=document.createElement('div');d.id='__err';" +
+            "d.style.cssText='position:fixed;left:0;right:0;bottom:0;background:rgba(180,0,0,.85);color:#fff;font:12px sans-serif;padding:6px;z-index:99999';" +
+            "(document.body||document.documentElement).appendChild(d);}d.textContent='⚠️ 遊戲出錯：'+m+'（回聊天說「修好它」）';});</script>"
+        val i = html.indexOf("<head>", ignoreCase = true)
+        return if (i >= 0) html.substring(0, i + 6) + head + html.substring(i + 6) else head + html
+    }
+
     /** 在 AI 執行緒呼叫：做新遊戲或改目前的遊戲，回傳存好的檔案 */
     fun build(ctx: Context, request: String, modify: Boolean, godotNew: Boolean = false, onStage: (String) -> Unit): File {
         val (l, m) = pickLlama(ctx, onStage)
         val oldFile = if (modify) last(ctx) else null
         val godot = if (modify) isGodot(oldFile) else godotNew
-        val sys = (if (m == AiModel.GPTOSS) "Reasoning: low\n" else "") + (if (godot) GODOT_SYSTEM else SYSTEM)
+        val art = !godot && NpuDream.anyReady(ctx)
+        val sys = (if (m == AiModel.GPTOSS) "Reasoning: low\n" else "") + (if (godot) GODOT_SYSTEM else if (art) SYSTEM.replace("- Output ONLY", ART_RULE + "- Output ONLY") else SYSTEM)
         val old = oldFile?.readText()
+        // 玩的時候出過錯：一起交給模型修
+        val errNote = errors(oldFile).takeIf { it.isNotEmpty() }?.let { "\nWhen the player ran the game these errors appeared, fix them too:\n" + it.joinToString("\n") } ?: ""
         val tag = if (modify) "🛠️ 改遊戲中…" else if (godot) "🎮 寫 Godot 遊戲中…" else "🎮 寫遊戲中…"
         val lang = if (godot) "gdscript" else "html"
         // 先替模型寫好開頭，不讓它長篇思考、直接寫程式
@@ -177,11 +253,11 @@ object GameMaker {
         var code: String? = null
         if (old != null) {
             // 改遊戲：只寫要改的地方（快很多，遊戲再大也改得動）
-            val out = runCatching { gen("Here is the current game file:\n```$lang\n$old\n```\n\nThe player asks for this change (in Chinese): $request\n" +
+            val out = runCatching { gen("Here is the current game file:\n```$lang\n$old\n```\n\nThe player asks for this change (in Chinese): $request$errNote\n" +
                 "Apply the change and fix any bugs you notice.\n$PATCH_RULES", 6000, "<<<<<<< SEARCH\n") }.getOrNull()
             code = out?.let { applyPatches(old, it, godot) }
             // 改不上去：遊戲不大的話整個重寫
-            if (code == null && old.length < 14000) code = ext(gen("Here is the current game:\n```$lang\n$old\n```\n\nThe player asks for this change (in Chinese): $request\n" +
+            if (code == null && old.length < 14000) code = ext(gen("Here is the current game:\n```$lang\n$old\n```\n\nThe player asks for this change (in Chinese): $request$errNote\n" +
                 "Apply the change, fix any bugs you notice, and return the COMPLETE updated file.", 9000))
             if (code == null) throw IllegalStateException("這次沒改成功，換個說法再試一次（一次改一件事比較容易成功）")
         } else {
@@ -196,6 +272,7 @@ object GameMaker {
         sp(ctx).edit().putString("last", f.absolutePath).apply()
         editing = true
         if (godot) runCatching { exportGodot(ctx, f) }
+        else runCatching { makeArt(ctx, f, code, oldFile, onStage) }
         return f
     }
 
