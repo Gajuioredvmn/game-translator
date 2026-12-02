@@ -254,8 +254,10 @@ object NpuDream {
     private fun cfgScheduler(ctx: Context, s: Style) = modelConfig(ctx, s)?.optString("default_scheduler")?.takeIf { it.isNotBlank() }
 
     /** 畫一張 512×512（背景執行緒呼叫） */
-    fun generate(ctx: Context, prompt: String, steps: Int = 25): Bitmap = synchronized(lock) {
-        val s = pickStyle(ctx, prompt) ?: throw IllegalStateException("要先到「設定 → 模型管理」下載 NPU 畫圖模型")
+    /** light：做遊戲用，優先用 512 的小模型（省一半以上記憶體、比較快） */
+    fun generate(ctx: Context, prompt: String, steps: Int = 25, light: Boolean = false): Bitmap = synchronized(lock) {
+        val s = (if (light) listOf(Style.CHIBI, Style.ANIME, Style.PEOPLE, Style.REAL).firstOrNull { isReady(ctx, it) } else null)
+            ?: pickStyle(ctx, prompt) ?: throw IllegalStateException("要先到「設定 → 模型管理」下載 NPU 畫圖模型")
         main.removeCallbacks(idleStop)
         try {
             ensureRunning(ctx, s)

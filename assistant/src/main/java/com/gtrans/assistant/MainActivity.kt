@@ -76,6 +76,7 @@ class MainActivity : Activity() {
         Llama.crumbFile = java.io.File(filesDir, "crumb.txt")
         reportLastExit()
         // 上次做到一半的遊戲：提醒可以接著做
+        GameMaker.artNote(this)?.let { n -> runCatching { val log = ChatLog.load(this); log.add(ChatMsg(false, n)); ChatLog.save(this, log) } }
         GameMaker.unfinishedNote(this)?.let { n -> runCatching { val log = ChatLog.load(this); if (log.lastOrNull()?.text != n) { log.add(ChatMsg(false, n)); ChatLog.save(this, log) } } }
         speaker = Speaker(this)
         buildUi()
@@ -428,7 +429,7 @@ class MainActivity : Activity() {
                     val bv = addBubble(r); scrollDown()
                     markBusy(true)
                     worker.execute {
-                        val res = runCatching { (if (kind == GameMaker.Kind.RESUME) GameMaker.resume(this) { st -> main.post { bv.text = st; setStatus(st) } } else GameMaker.build(this, req, modify, gd) { st -> main.post { bv.text = st; setStatus(st) } }) }
+                        val res = runCatching { (if (kind == GameMaker.Kind.ART) GameMaker.redrawArt(this) { st -> main.post { bv.text = st; setStatus(st) } } else if (kind == GameMaker.Kind.RESUME) GameMaker.resume(this) { st -> main.post { bv.text = st; setStatus(st) } } else GameMaker.build(this, req, modify, gd) { st -> main.post { bv.text = st; setStatus(st) } }) }
                         main.post {
                             res.onSuccess { f ->
                                 r.text = "🎮 「${GameMaker.titleOf(f)}」${if (modify) "改好了" else "做好了"}！點這裡開始玩\n" +

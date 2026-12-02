@@ -546,7 +546,7 @@ class WakeService : Service() {
                     say(if (modify) "好，我來改，等我一下" else "好，開始做遊戲，大概要幾分鐘，做好會自動打開")
                     val h = android.os.Handler(mainLooper)
                     Assistant.worker.execute {
-                        val r = runCatching { (if (kind == GameMaker.Kind.RESUME) GameMaker.resume(this) { st -> h.post { updateNote(st) } } else GameMaker.build(this, req, modify, gd) { st -> h.post { updateNote(st) } }) }
+                        val r = runCatching { (if (kind == GameMaker.Kind.ART) GameMaker.redrawArt(this) { st -> h.post { updateNote(st) } } else if (kind == GameMaker.Kind.RESUME) GameMaker.resume(this) { st -> h.post { updateNote(st) } } else GameMaker.build(this, req, modify, gd) { st -> h.post { updateNote(st) } }) }
                         h.post {
                             Assistant.busy = false
                             updateNote(idleNote())

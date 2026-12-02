@@ -11,7 +11,7 @@ import java.io.File
  * - 「玩遊戲」再打開最近做的遊戲；「不改了」結束修改
  */
 object GameMaker {
-    enum class Kind { MAKE, MODIFY, PLAY, END, INFO, HOWTO, GODOT, ANSWER, CANCEL, RESUME }
+    enum class Kind { MAKE, MODIFY, PLAY, END, INFO, HOWTO, GODOT, ANSWER, CANCEL, RESUME, ART }
 
     private val MAKE = Regex("(做|寫|製作|設計|弄|開發|生成?|來)(一個|一款|個|款)?.{0,12}(小遊戲|遊戲)|(小遊戲|遊戲).{0,3}(做|寫)(一個|個|一款)")
     private val NOT_MAKE = Regex("文字冒險|冒險|角色扮演|跑團")
@@ -74,6 +74,7 @@ object GameMaker {
     fun detect(ctx: Context, text: String): Kind? {
         val t = text.trim()
         val now = System.currentTimeMillis()
+        if (last(ctx) != null && Regex("^(重新畫圖|補畫圖|重畫圖片|重新畫|補圖|重新配圖)[。！!]?$").matches(t)) return Kind.ART
         if (unfinished(ctx) != null) {
             if (Regex("^(繼續做|接著做|繼續寫|繼續|接著寫|繼續做遊戲)[。！!]?$").matches(t)) return Kind.RESUME
             if (Regex("^(不做了|放棄|取消|算了)[。！!]?$").matches(t)) { clearProgress(ctx); return Kind.CANCEL }
@@ -144,6 +145,33 @@ object GameMaker {
         if (sp(ctx).getLong("noted_t", 0L) == t) return null
         sp(ctx).edit().putLong("noted_t", t).apply()
         "🎮 上次做的遊戲（${req.lineSequence().first().take(20)}）寫到第 ${code.count { it == '\n' }} 行就中斷了。說「繼續做」會從斷掉的地方接著寫；說「不做了」放棄。"
+    }
+
+    /** 畫圖時被關掉的遊戲：提醒（只提醒一次） */
+    fun artNote(ctx: Context): String? {
+        val p = sp(ctx).getString("art_pending", null) ?: return null
+        sp(ctx).edit().remove("art_pending").apply()
+        val f = File(p).takeIf { it.exists() } ?: return null
+        return "🎮「${titleOf(f)}」程式已經做好了，是在畫圖片時被系統關掉（遊戲照樣能玩，圖先用 emoji 代替）。點這裡開始玩；說「重新畫圖」會再畫一次。"
+    }
+
+    /** 重新幫最近的遊戲畫圖 */
+    fun redrawArt(ctx: Context, onStage: (String) -> Unit): File {
+        val f = last(ctx) ?: throw IllegalStateException("還沒有做好的遊戲")
+        if (isGodot(f)) throw IllegalStateException("Godot 遊戲目前不能配圖")
+        if (!NpuDream.anyReady(ctx)) throw IllegalStateException("要先到「設定 → 模型管理」下載 NPU 畫圖模型")
+        val app = ctx.applicationContext
+        GameBuildService.start(app)
+        var ok = false
+        try {
+            runCatching { unload() }
+            sp(ctx).edit().putString("art_pending", f.absolutePath).commit()
+            artFile(f).delete()
+            makeArt(ctx, f, f.readText(), null) { st -> onStage(st); GameBuildService.update(app, st) }
+            sp(ctx).edit().remove("art_pending").apply()
+            ok = true
+            return f
+        } finally { GameBuildService.finish(app, if (ok) f else null, if (ok) null else "畫圖失敗") }
     }
 
     /** 做遊戲時暫時關掉了平常的大腦 */
@@ -299,7 +327,7 @@ GAME DESIGN (it must NOT feel basic):
             val prompt = "2D game art, illustration, vibrant colors, $desc" +
                 if (bg) ", game background scenery, no characters, no text" else ", single game sprite, full body, centered, plain white background, no text"
             runCatching {
-                var b = NpuDream.generate(ctx, prompt, 20)
+                var b = NpuDream.generate(ctx, prompt, 20, light = true)
                 if (!bg && ModelStore.isReady(ctx, AiModel.RMBG)) b = PhotoTools.cutoutBitmap(ctx, b)
                 val side = if (bg) 640 else 256
                 val sc = side.toFloat() / maxOf(b.width, b.height)
@@ -312,6 +340,7 @@ GAME DESIGN (it must NOT feel basic):
             }.onSuccess { out.put(k, org.json.JSONObject().put("d", desc).put("img", it)) }
         }
         runCatching { NpuDream.stop() }
+        runCatching { PhotoTools.release() }
         if (out.length() > 0) artFile(f).writeText(out.toString())
     }
 
@@ -489,8 +518,14 @@ GAME DESIGN (it must NOT feel basic):
         }
         sp(ctx).edit().putString("last", f.absolutePath).apply()
         editing = true
+        // 程式寫好了：清掉「中斷進度」（之後畫圖被關掉也不會叫你重寫）
+        clearProgress(ctx)
         if (godot) runCatching { exportGodot(ctx, f) }
-        else runCatching { makeArt(ctx, f, f.readText(), oldFile, onStage) }
+        else {
+            sp(ctx).edit().putString("art_pending", f.absolutePath).commit()
+            runCatching { makeArt(ctx, f, f.readText(), oldFile, onStage) }
+            sp(ctx).edit().remove("art_pending").apply()
+        }
         return f
     }
 
