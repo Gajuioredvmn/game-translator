@@ -205,7 +205,8 @@ object Prefs {
 
     fun smartModel(ctx: Context, text: String = ""): AiModel {
         forced(ctx)?.let { id -> SMART.firstOrNull { it.id == id && ModelStore.isReady(ctx, it) }?.let { return it } }
-        if (CODE.containsMatchIn(text)) listOf(AiModel.NORTHCODE, AiModel.GPTOSS).firstOrNull { ModelStore.isReady(ctx, it) }?.let { return it }
+        if (CODE.containsMatchIn(text)) listOf(AiModel.NORTHCODE, AiModel.GPTOSS).filter { ModelStore.isReady(ctx, it) }
+            .sortedBy { GameMaker.crashes(ctx, it) }.firstOrNull()?.let { return it }
         return SMART.firstOrNull { ModelStore.isReady(ctx, it) } ?: AiModel.G12B
     }
     /** 設定頁顯示用：有哪些大腦可以自動切換 */

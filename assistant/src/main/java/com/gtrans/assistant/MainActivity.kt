@@ -124,12 +124,22 @@ class MainActivity : Activity() {
             val raw = info.traceInputStream?.use { it.readBytes() } ?: return@runCatching
             java.io.File(filesDir, "last_crash.bin").writeBytes(raw)
             val txt = String(raw, Charsets.ISO_8859_1)
-            val hits = Regex("[ -~]{6,}").findAll(txt).map { it.value.trim() }
-                .filter { Regex("ASSERT|abort|Abort|\\.cpp:|\\.c:|signal|SIG[A-Z]+|llama|ggml", RegexOption.IGNORE_CASE).containsMatchIn(it) }
-                .distinct().take(4).toList()
+            val all = Regex("[ -~]{6,}").findAll(txt).map { it.value.trim() }.distinct().toList()
+            // 先找最有用的：GGML 斷言、原始碼位置、記憶體不足
+            val key = all.filter { Regex("GGML|ggml_|llama_|\\.cpp:\\d|\\.c:\\d|failed|out of memory|bad_alloc|Abort message", RegexOption.IGNORE_CASE).containsMatchIn(it) && !it.contains("art::") }
+            val hits = (key.take(3) + all.filter { Regex("SIG[A-Z]+").containsMatchIn(it) }.take(1)).distinct()
             if (hits.isNotEmpty()) where = "\n錯誤紀錄：" + hits.joinToString(" / ").take(300)
         }
-        val msg = ChatMsg(false, "⚠️ 上次 App 跳出去的原因：$why$pss。${info.description?.take(80) ?: ""}$crumb$where")
+        // 寫長文／回答時引擎當掉：記下是哪個模型，做遊戲先改用別的
+        var note = ""
+        if (info.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE || info.reason == android.app.ApplicationExitInfo.REASON_CRASH) {
+            val bad = AiModel.entries.firstOrNull { m -> m.gguf && (crumb.contains(m.fileName) || m.fast.any { crumb.contains(it.first) }) }
+            if (bad != null) {
+                GameMaker.markCrash(this, bad)
+                if (bad == AiModel.NORTHCODE) note = "\n👉 做遊戲先改用 GPT-OSS（North Mini Code 在這支手機上跑長程式會當掉）。"
+            }
+        }
+        val msg = ChatMsg(false, "⚠️ 上次 App 跳出去的原因：$why$pss。${info.description?.take(80) ?: ""}$crumb$where$note")
         val log = ChatLog.load(this); log.add(msg); ChatLog.save(this, log)
     }
 

@@ -83,12 +83,17 @@ object GameMaker {
 
     fun unload() { runCatching { coder?.close() }; coder = null; coderModel = null }
 
+    fun markCrash(ctx: Context, m: AiModel) = sp(ctx).edit().putInt("crash_${m.id}", crashes(ctx, m) + 1).apply()
+    fun crashes(ctx: Context, m: AiModel) = sp(ctx).getInt("crash_${m.id}", 0)
+
     /** 寫程式的模型，越前面越會寫 */
     private val CODERS = listOf(AiModel.NORTHCODE, AiModel.GPTOSS, AiModel.GEMMA26)
 
     /** 選寫程式的模型（一次只留一個大模型在記憶體） */
     private fun pickLlama(ctx: Context, onStage: (String) -> Unit): Pair<Llama, AiModel> {
-        val m = CODERS.firstOrNull { ModelStore.isReady(ctx, it) }
+        val ready = CODERS.filter { ModelStore.isReady(ctx, it) }
+        // 在這支手機當過的模型排到最後
+        val m = (ready.filter { crashes(ctx, it) == 0 } + ready.filter { crashes(ctx, it) > 0 }).firstOrNull()
             ?: throw IllegalStateException("做遊戲要用會寫程式的模型：請先到「設定 → 模型管理」下載「North Mini Code」（最會寫程式）或「GPT-OSS 20B」")
         coder?.let { if (coderModel == m) return it to m }
         // 大腦本身就是這個模型：直接用（避免兩份大模型擠爆記憶體）
@@ -102,8 +107,8 @@ object GameMaker {
         runCatching { Adventure.unloadWayfarer() }
         Assistant.smart?.let { s -> Assistant.smart = null; runCatching { s.close() } }
         System.gc()
-        // 遊戲程式長，給它比較大的記憶（16K）
-        val l = Llama.load(m.file(ctx).absolutePath, null, 16384)
+        // 記憶 8K：16K 在 30B 模型上太吃記憶體、容易當掉
+        val l = Llama.load(m.file(ctx).absolutePath, null, 8192)
         coder = l; coderModel = m
         return l to m
     }
