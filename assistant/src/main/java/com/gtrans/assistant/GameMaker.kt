@@ -558,8 +558,8 @@ GAME DESIGN (it must NOT feel basic):
             "bg"),
         Tpl("rpg", "武俠 RPG", Regex("武俠|rpg|角色扮演遊戲|回合制|江湖|仙俠|修仙", RegexOption.IGNORE_CASE), "點地圖走路、點人說話；回合制戰鬥用武功；客棧休息存檔、藥鋪買藥、兵器鋪換裝；四章主線打倒每章魔頭",
             "bg"),
-        Tpl("tactics", "戰棋", Regex("戰棋|策略|火焰紋章|tactics|srpg|兵棋", RegexOption.IGNORE_CASE), "點角色看移動範圍、移動後攻擊，打倒全部敵人過關",
-            "bg, boss, unit_<unit id>, enemy_<enemy id>"),
+        Tpl("tactics", "戰棋", Regex("戰棋|策略|火焰紋章|tactics|srpg|兵棋", RegexOption.IGNORE_CASE), "八章劇情戰役：點角色看移動範圍，走過去選攻擊、治療或拜訪村莊。劍剋斧、斧剋槍、槍剋劍，站森林和要塞比較難被打中；打開「敵方範圍」看哪裡危險，王子倒下就輸",
+            "bg"),
         Tpl("monopoly", "大富翁", Regex("大富翁|地產|monopoly|擲骰|買地", RegexOption.IGNORE_CASE), "擲骰走格子、買地蓋房收過路費，讓對手破產",
             "bg, player_0, player_1, player_2, player_3"),
     )

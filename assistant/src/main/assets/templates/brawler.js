@@ -538,7 +538,7 @@ GK.scene('select', {
 });
 let btnA = null, btnJ = null, btnS = null, stick = null;
 GK.scene('play', { pausable: true,
-  enter(arg) { startStage(arg.i || 0, arg.keep || null); stick = GK.joystick('left'); btnA = GK.vbutton('拳', 0.86, 0.86, 40, '#e0402a'); btnJ = GK.vbutton('跳', 0.66, 0.92, 30, '#3a8ae0'); btnS = GK.vbutton('必殺', 0.86, 0.7, 28, '#e0a020'); GK.music(true); },
+  enter(arg) { arg = arg || { i: st ? st.i : 0 }; startStage(arg.i || 0, arg.keep || null); stick = GK.joystick('left'); btnA = GK.vbutton('拳', 0.86, 0.86, 40, '#e0402a'); btnJ = GK.vbutton('跳', 0.66, 0.92, 30, '#3a8ae0'); btnS = GK.vbutton('必殺', 0.86, 0.7, 28, '#e0a020'); GK.music(true); },
   exit() { GK.music(false); },
   update(dt) {
     if (!st) return; layoutCache = layout(); const L = layoutCache, W = GK.W, H = GK.H;

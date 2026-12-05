@@ -72,6 +72,7 @@ object GameTheme {
         fun role(top: String, node: JSONObject?, key: String?, path: List<Any>): String {
             if (key == "say") return if (top == "bosses" || top == "boss") "魔王登場時說的一句話" else "選了以後發生的事"
             if (key == "text" && top == "ending") return "破關後的結局一句話"
+            if (key == "text" && top == "chapters") return "這一章開頭的劇情一句話"
             if (key == "text") return if (path.contains("choices")) "奇遇裡可以選的做法" else "奇遇事件的描述"
             if (key == "special") return "主角的必殺技名稱"
             val base = ROLE[top] ?: top
@@ -141,7 +142,8 @@ object GameTheme {
             "fps" -> emptyList()
             // 武俠 RPG 的地圖和戰鬥用內建的 Q 版美術；AI 只畫標題背景
             "rpg" -> emptyList()
-            "tactics" -> listOf(one("boss", "boss"), arr("unit_", "units"), arr("enemy_", "enemies"))
+            // 戰棋的人物有職業外型和戰鬥動畫，用內建畫法；AI 只畫標題背景
+            "tactics" -> emptyList()
             "monopoly" -> listOf(arr("player_", "players", true))
             else -> emptyList()
         }

@@ -850,7 +850,7 @@ function pauseMenu() {
     buttons: [{ text: '繼續', onClick() { GK.hideMenu(); st.menu = false; } }, { text: '重新開始這一關', style: 'blue', onClick() { GK.go('play', { index: st.index }); } }, { text: '回地圖', style: 'gray', onClick() { GK.go('map'); } }] });
 }
 GK.scene('play', {
-  enter(arg) { startStage(arg.index == null ? 0 : arg.index); st.tut = st.index === 0 && !save.tut ? 1 : 0; GK.music(true); },
+  enter(arg) { arg = arg || { index: st ? st.index : 0 }; startStage(arg.index == null ? 0 : arg.index); st.tut = st.index === 0 && !save.tut ? 1 : 0; GK.music(true); },
   exit() { GK.music(false); },
   update(dt0) {
     if (!st || st.menu) return;

@@ -802,6 +802,7 @@ function levelMenu(i) {
 let btnFire = null, btnNext = null, btnMap = null, stick = null;
 GK.scene('play', { pausable: true,
   enter(arg) {
+    arg = arg || { i: st ? st.i : 0 };
     startLevel(arg.i || 0, arg.carry);
     stick = GK.joystick('left'); btnFire = GK.vbutton('開火', 0.85, 0.7, 40, '#e0402a'); btnNext = GK.vbutton('🔄', 0.62, 0.78, 24, '#5a7aa0'); btnMap = GK.vbutton('🗺', 0.08, 0.1, 22, '#5a6a5a');
     GK.music(true);
