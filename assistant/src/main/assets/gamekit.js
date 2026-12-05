@@ -399,8 +399,11 @@
   };
 
   // ---------- 存檔 ----------
-  GK.save = function (k, v) { try { localStorage.setItem('gk_' + k, JSON.stringify(v)); } catch (e) {} };
-  GK.load = function (k, def) { try { var v = localStorage.getItem('gk_' + k); return v == null ? def : JSON.parse(v); } catch (e) { return def; } };
+  // 存檔：每個遊戲有自己的名字空間。在 App 裡透過 App 存（關掉再開還在）；用瀏覽器開匯出的檔案時用瀏覽器的存檔
+  function saveKey(k) { return 'gk_' + String((window.CFG && window.CFG.gid) || document.title || 'game').slice(0, 60) + '_' + k; }
+  function appStore() { try { return window.AndroidGame && typeof window.AndroidGame.save === 'function' && typeof window.AndroidGame.load === 'function' ? window.AndroidGame : null; } catch (e) { return null; } }
+  GK.save = function (k, v) { try { var j = JSON.stringify(v), a = appStore(); if (a) a.save(saveKey(k), j); else localStorage.setItem(saveKey(k), j); } catch (e) {} };
+  GK.load = function (k, def) { try { var a = appStore(), v = a ? a.load(saveKey(k)) : localStorage.getItem(saveKey(k)); return v == null || v === '' ? def : JSON.parse(v); } catch (e) { return def; } };
   // 最高分：回傳 {best, isNew}
   GK.best = function (score) {
     if (typeof score !== 'number') score = Number(score) || 0; var b = GK.load('best', 0); if (score > b) { GK.save('best', score); return { best: score, isNew: true }; } return { best: b, isNew: false }; };
@@ -419,23 +422,25 @@
   }
   GK.isColor = isColor;
   // 設定合併：以範本的預設為準，逐項檢查型別；模型填錯、少填的地方一律用預設（不會因為設定寫壞就整個黑畫面）
-  GK.config = function (def) {
-    function merge(d, c) {
+  // fixed：這些欄位的陣列長度固定跟預設一樣（例如一定要 4 種塔），多的不要、少的用預設補
+  GK.config = function (def, fixed) {
+    fixed = fixed || [];
+    function merge(d, c, key) {
       if (c == null) return d;
       if (Array.isArray(d)) {
         if (!Array.isArray(c) || !c.length) return d;
         if (!d.length) return c;
-        var out = [];
-        for (var i = 0; i < c.length && i < 60; i++) out.push(merge(d[i < d.length ? i : i % d.length], c[i]));
+        var out = [], n = fixed.indexOf(key) >= 0 ? d.length : Math.min(c.length, 60);
+        for (var i = 0; i < n; i++) out.push(merge(d[i < d.length ? i : i % d.length], i < c.length ? c[i] : null));
         return out;
       }
       if (d && typeof d === 'object') {
         if (typeof c !== 'object' || Array.isArray(c)) return d;
-        var o = {}; for (var k in d) o[k] = merge(d[k], c[k]);
+        var o = {}; for (var k in d) o[k] = merge(d[k], c[k], k);
         for (var k2 in c) if (!(k2 in o)) o[k2] = c[k2];
         return o;
       }
-      if (typeof d === 'number') { var n = typeof c === 'number' ? c : (typeof c === 'string' && c.trim() !== '' ? Number(c) : NaN); return isFinite(n) ? n : d; }
+      if (typeof d === 'number') { var n2 = typeof c === 'number' ? c : (typeof c === 'string' && c.trim() !== '' ? Number(c) : NaN); return isFinite(n2) ? n2 : d; }
       if (typeof d === 'string') {
         // 預設是顏色的欄位：填的不是合法顏色就用預設（不然畫漸層時會出錯、整個畫面變黑）
         if (/^(#|rgb|hsl)/i.test(d)) return isColor(c) ? c : d;

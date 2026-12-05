@@ -39,8 +39,12 @@ class GameActivity : Activity() {
                 override fun shouldOverrideUrlLoading(view: WebView?, url: String?) = true
             }
             webChromeClient = WebChromeClient()
+            // 遊戲的存檔（星星、天賦、最高紀錄）：存在 App 裡，關掉再開還在
+            val saves = getSharedPreferences("game_saves", MODE_PRIVATE)
             addJavascriptInterface(object {
                 @android.webkit.JavascriptInterface fun error(m: String) { GameMaker.reportError(f, m) }
+                @android.webkit.JavascriptInterface fun save(k: String, v: String) { if (k.length <= 160 && v.length <= 200_000) saves.edit().putString(k, v).apply() }
+                @android.webkit.JavascriptInterface fun load(k: String): String = saves.getString(k, "") ?: ""
             }, "AndroidGame")
             loadDataWithBaseURL("about:blank", GameMaker.playableHtml(this@GameActivity, f), "text/html", "utf-8", null)
         }

@@ -540,8 +540,8 @@ GAME DESIGN (it must NOT feel basic):
     // ---------- 遊戲範本：核心程式是事先寫好測過的，模型只填內容 ----------
     class Tpl(val id: String, val name: String, val keys: Regex, val howto: String, val artKeys: String)
     val TEMPLATES = listOf(
-        Tpl("td", "塔防", Regex("塔防|tower ?defen[cs]e|守塔|防守遊戲", RegexOption.IGNORE_CASE), "下方選塔、點空地蓋塔，擋住一波波敵人",
-            "bg, base, boss, tower_<tower id>, enemy_<enemy id>"),
+        Tpl("td", "塔防", Regex("塔防|tower ?defen[cs]e|守塔|防守遊戲|保衛戰|王國保衛", RegexOption.IGNORE_CASE), "點空位蓋塔、點塔升級或進階；下方三個技能危急時用；過關拿星星換天賦",
+            "bg, boss_<boss id>"),
         Tpl("shmup", "彈幕射擊", Regex("射擊|雷電|打飛機|彈幕|飛機大戰|shmup|shoot.?em", RegexOption.IGNORE_CASE), "拖曳移動戰機，自動射擊，撿道具升級火力",
             "bg, player, boss, enemy_<enemy id>, item_<powerup id>"),
         Tpl("survivor", "割草生存", Regex("割草|倖存者|吸血鬼|survivor|生存遊戲|肉鴿生存", RegexOption.IGNORE_CASE), "拖曳移動，武器自動攻擊，撿寶石升級三選一",
@@ -639,6 +639,8 @@ GAME DESIGN (it must NOT feel basic):
         if (modify && !themed && lv == null && !repair) throw IllegalStateException(
             "這次沒改成功。這類遊戲可以改：主題和名稱（例如「主角換成貓」「改成太空主題」）、故事、難度（「難一點／簡單一點」），或說「重新畫圖」。")
         GameTheme.applyDifficulty(def, cfg)
+        // 存檔代號：同一個遊戲改來改去都用同一個，進度（星星、天賦、最高紀錄）才會留著
+        if (cfg.optString("gid").isBlank()) cfg.put("gid", "g" + java.lang.Long.toString(System.currentTimeMillis(), 36))
         val title = cfg.optString("title").ifBlank { t.name }.replace(Regex("[\\\\/:*?\"<>|]"), "").take(20)
         val f = File(dir(ctx), "${title}_${System.currentTimeMillis()}.html")
         f.writeText(tplHtml(ctx, t, cfg))

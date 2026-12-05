@@ -28,8 +28,9 @@ object GameTheme {
         "powerups" to "強化道具", "powerup" to "強化道具", "coin" to "收集的金幣", "goal" to "終點", "food" to "補血的食物",
         "items" to "道具", "skills" to "招式", "shop" to "商店賣的東西", "perks" to "升級選項", "passives" to "升級選項",
         "stages" to "關卡名稱", "chapters" to "章節名稱", "places" to "地名", "events" to "奇遇事件",
+        "spells" to "玩家的主動技能", "soldier" to "我方士兵",
     )
-    private val SKIP = setOf("colors", "path", "title", "subtitle", "story", "art", "difficulty")
+    private val SKIP = setOf("colors", "path", "title", "subtitle", "story", "art", "difficulty", "gid")
     private val SKIP_TPL = mapOf("monopoly" to setOf("chances"))
     private val TEXT_KEYS = setOf("text", "say", "special")
 
@@ -126,7 +127,8 @@ object GameTheme {
             return out
         }
         val groups: List<List<Art>> = when (tplId) {
-            "td" -> listOf(one("base", "base"), one("boss", "boss"), arr("enemy_", "enemies"), arr("tower_", "towers"))
+            // 塔防的戰場用內建的美術（跟地形、動畫配好的）；AI 只畫標題背景和魔王登場的畫面
+            "td" -> listOf(arr("boss_", "bosses"))
             "shmup" -> listOf(one("player", "player"), one("boss", "boss"), arr("enemy_", "enemies"), arr("item_", "powerups"))
             "survivor" -> listOf(one("player", "player"), one("boss", "boss"), arr("enemy_", "enemies"))
             "brawler" -> listOf(one("player", "player"), one("boss", "boss"), arr("enemy_", "enemies"), one("food", "food"))
@@ -161,6 +163,8 @@ object GameTheme {
         }
         val d = old.optDouble("difficulty", 1.0)
         if (!d.isNaN()) cfg.put("difficulty", d.coerceIn(0.5, 2.0))
+        // 遊戲的存檔代號要留著（改遊戲之後進度才不會不見）
+        (old.opt("gid") as? String)?.takeIf { it.isNotBlank() }?.let { cfg.put("gid", it) }
         return cfg
     }
 
