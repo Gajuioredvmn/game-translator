@@ -131,7 +131,8 @@ object GameTheme {
         val groups: List<List<Art>> = when (tplId) {
             // 塔防的戰場用內建的美術（跟地形、動畫配好的）；AI 只畫標題背景和魔王登場的畫面
             "td" -> listOf(arr("boss_", "bosses"))
-            "shmup" -> listOf(one("player", "player"), one("boss", "boss"), arr("enemy_", "enemies"), arr("item_", "powerups"))
+            // 彈幕射擊的戰機、敵機和魔王用內建畫法（跟彈幕、碰撞範圍配好）；AI 只畫標題背景
+            "shmup" -> emptyList()
             "survivor" -> listOf(one("player", "player"), one("boss", "boss"), arr("enemy_", "enemies"))
             // 橫版動作的人物有招式動畫，用內建的畫法；AI 只畫標題背景
             "brawler" -> emptyList()

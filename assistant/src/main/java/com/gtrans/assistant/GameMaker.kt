@@ -542,8 +542,8 @@ GAME DESIGN (it must NOT feel basic):
     val TEMPLATES = listOf(
         Tpl("td", "塔防", Regex("塔防|tower ?defen[cs]e|守塔|防守遊戲|保衛戰|王國保衛", RegexOption.IGNORE_CASE), "點空位蓋塔、點塔升級或進階；下方三個技能危急時用；過關拿星星換天賦",
             "bg, boss_<boss id>"),
-        Tpl("shmup", "彈幕射擊", Regex("射擊|雷電|打飛機|彈幕|飛機大戰|shmup|shoot.?em", RegexOption.IGNORE_CASE), "拖曳移動戰機，自動射擊，撿道具升級火力",
-            "bg, player, boss, enemy_<enemy id>, item_<powerup id>"),
+        Tpl("shmup", "彈幕射擊", Regex("射擊|雷電|打飛機|彈幕|飛機大戰|shmup|shoot.?em", RegexOption.IGNORE_CASE), "五個關卡打到敵方要塞：手指拖曳移動、自動射擊；P 道具會變色，紅散彈、藍雷射、綠追蹤飛彈各五級；炸彈清子彈，勳章連續撿分數越來越高",
+            "bg"),
         Tpl("survivor", "割草生存", Regex("割草|倖存者|吸血鬼|survivor|生存遊戲|肉鴿生存", RegexOption.IGNORE_CASE), "拖曳移動，武器自動攻擊，撿寶石升級三選一",
             "bg, player, boss, enemy_<enemy id>"),
         Tpl("brawler", "橫版動作", Regex("橫版|橫向動作|雙截龍|快打|格鬥|清版|街頭|beat.?em|brawler", RegexOption.IGNORE_CASE), "四個關卡打到黑幫總部：拳頭連按三下連段，跳起來按拳是飛踢，走進被打暈的敵人抓住他膝擊、摔出去；木箱裡有食物和鐵管、小刀",
