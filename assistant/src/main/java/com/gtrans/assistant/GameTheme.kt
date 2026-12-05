@@ -70,7 +70,8 @@ object GameTheme {
         val slots = ArrayList<Slot>()
         val skip = SKIP + (SKIP_TPL[tplId] ?: emptySet())
         fun role(top: String, node: JSONObject?, key: String?, path: List<Any>): String {
-            if (key == "say") return "選了以後發生的事"
+            if (key == "say") return if (top == "bosses" || top == "boss") "魔王登場時說的一句話" else "選了以後發生的事"
+            if (key == "text" && top == "ending") return "破關後的結局一句話"
             if (key == "text") return if (path.contains("choices")) "奇遇裡可以選的做法" else "奇遇事件的描述"
             if (key == "special") return "主角的必殺技名稱"
             val base = ROLE[top] ?: top
@@ -131,7 +132,8 @@ object GameTheme {
             "td" -> listOf(arr("boss_", "bosses"))
             "shmup" -> listOf(one("player", "player"), one("boss", "boss"), arr("enemy_", "enemies"), arr("item_", "powerups"))
             "survivor" -> listOf(one("player", "player"), one("boss", "boss"), arr("enemy_", "enemies"))
-            "brawler" -> listOf(one("player", "player"), one("boss", "boss"), arr("enemy_", "enemies"), one("food", "food"))
+            // 橫版動作的人物有招式動畫，用內建的畫法；AI 只畫標題背景
+            "brawler" -> emptyList()
             "platformer" -> listOf(one("player", "player"), arr("enemy_", "enemies"), one("goal", "goal"), one("coin", "coin"), one("powerup", "powerup"))
             "match3" -> listOf(arr("tile_", "tiles"), one("bomb", "bomb"), one("rainbow", "rainbow"))
             "runner" -> listOf(one("player", "player"), arr("obstacle_", "obstacles"), one("coin", "coin"), arr("item_", "powerups"))
