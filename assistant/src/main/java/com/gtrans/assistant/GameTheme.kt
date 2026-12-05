@@ -28,7 +28,7 @@ object GameTheme {
         "powerups" to "強化道具", "powerup" to "強化道具", "coin" to "收集的金幣", "goal" to "終點", "food" to "補血的食物",
         "items" to "道具", "skills" to "招式", "shop" to "商店賣的東西", "perks" to "升級選項", "passives" to "升級選項",
         "stages" to "關卡名稱", "chapters" to "章節名稱", "places" to "地名", "events" to "奇遇事件",
-        "spells" to "玩家的主動技能", "soldier" to "我方士兵", "stations" to "車站名稱", "corners" to "棋盤角落的地名",
+        "spells" to "玩家的主動技能", "soldier" to "我方士兵", "stations" to "車站名稱", "heroes" to "可以選的角色", "evolved" to "武器進化後的名稱", "corners" to "棋盤角落的地名",
     )
     private val SKIP = setOf("colors", "path", "title", "subtitle", "story", "art", "difficulty", "gid")
     private val SKIP_TPL = mapOf("monopoly" to setOf("chances"))
@@ -133,7 +133,8 @@ object GameTheme {
             "td" -> listOf(arr("boss_", "bosses"))
             // 彈幕射擊的戰機、敵機和魔王用內建畫法（跟彈幕、碰撞範圍配好）；AI 只畫標題背景
             "shmup" -> emptyList()
-            "survivor" -> listOf(one("player", "player"), one("boss", "boss"), arr("enemy_", "enemies"))
+            // 割草生存的怪物要畫幾百隻，用內建的快取圖；AI 只畫標題背景
+            "survivor" -> emptyList()
             // 橫版動作的人物有招式動畫，用內建的畫法；AI 只畫標題背景
             "brawler" -> emptyList()
             "platformer" -> listOf(one("player", "player"), arr("enemy_", "enemies"), one("goal", "goal"), one("coin", "coin"), one("powerup", "powerup"))
