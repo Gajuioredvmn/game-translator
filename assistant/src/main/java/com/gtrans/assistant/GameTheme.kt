@@ -137,7 +137,8 @@ object GameTheme {
             "runner" -> listOf(one("player", "player"), arr("obstacle_", "obstacles"), one("coin", "coin"), arr("item_", "powerups"))
             // 第一人稱射擊的 3D 畫面用內建的像素美術；AI 只畫標題背景
             "fps" -> emptyList()
-            "rpg" -> listOf(one("player", "hero"), one("boss", "bosses", 0), arr("enemy_", "enemies"))
+            // 武俠 RPG 的地圖和戰鬥用內建的 Q 版美術；AI 只畫標題背景
+            "rpg" -> emptyList()
             "tactics" -> listOf(one("boss", "boss"), arr("unit_", "units"), arr("enemy_", "enemies"))
             "monopoly" -> listOf(arr("player_", "players", true))
             else -> emptyList()
