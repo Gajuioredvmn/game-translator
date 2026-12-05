@@ -560,8 +560,8 @@ GAME DESIGN (it must NOT feel basic):
             "bg"),
         Tpl("tactics", "戰棋", Regex("戰棋|策略|火焰紋章|tactics|srpg|兵棋", RegexOption.IGNORE_CASE), "八章劇情戰役：點角色看移動範圍，走過去選攻擊、治療或拜訪村莊。劍剋斧、斧剋槍、槍剋劍，站森林和要塞比較難被打中；打開「敵方範圍」看哪裡危險，王子倒下就輸",
             "bg"),
-        Tpl("monopoly", "大富翁", Regex("大富翁|地產|monopoly|擲骰|買地", RegexOption.IGNORE_CASE), "擲骰走格子、買地蓋房收過路費，讓對手破產",
-            "bg, player_0, player_1, player_2, player_3"),
+        Tpl("monopoly", "大富翁", Regex("大富翁|地產|monopoly|擲骰|買地", RegexOption.IGNORE_CASE), "擲骰子走格子、買地蓋房收過路費。同顏色整組買齊過路費加倍，還能整組一起加蓋；機會、命運卡和遙控骰子、免費卡、出獄卡；30 回合後總資產最多或讓對手破產就贏",
+            "bg"),
     )
     private val TPL_SRC = HashMap<String, String>()
     private fun tplSrc(ctx: Context, id: String) = TPL_SRC.getOrPut(id) { ctx.assets.open("templates/$id.js").bufferedReader().use { it.readText() } }

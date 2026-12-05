@@ -28,7 +28,7 @@ object GameTheme {
         "powerups" to "強化道具", "powerup" to "強化道具", "coin" to "收集的金幣", "goal" to "終點", "food" to "補血的食物",
         "items" to "道具", "skills" to "招式", "shop" to "商店賣的東西", "perks" to "升級選項", "passives" to "升級選項",
         "stages" to "關卡名稱", "chapters" to "章節名稱", "places" to "地名", "events" to "奇遇事件",
-        "spells" to "玩家的主動技能", "soldier" to "我方士兵",
+        "spells" to "玩家的主動技能", "soldier" to "我方士兵", "stations" to "車站名稱", "corners" to "棋盤角落的地名",
     )
     private val SKIP = setOf("colors", "path", "title", "subtitle", "story", "art", "difficulty", "gid")
     private val SKIP_TPL = mapOf("monopoly" to setOf("chances"))
@@ -144,7 +144,8 @@ object GameTheme {
             "rpg" -> emptyList()
             // 戰棋的人物有職業外型和戰鬥動畫，用內建畫法；AI 只畫標題背景
             "tactics" -> emptyList()
-            "monopoly" -> listOf(arr("player_", "players", true))
+            // 大富翁的棋子是內建的頭像；AI 只畫標題背景
+            "monopoly" -> emptyList()
             else -> emptyList()
         }
         for (g in groups) if (g.isNotEmpty() && arts.size + g.size <= MAX_ART) arts.addAll(g)
