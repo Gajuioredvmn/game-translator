@@ -67,11 +67,17 @@ object Assistant {
     }
     @Volatile var loading = false
     @Volatile var busy = false
+    /**
+     * 做遊戲時暫時把平常的大腦關掉、把記憶體讓給寫程式的大模型。
+     * 這段時間不能自動把大腦載回來（切回 App、語音服務重啟都會想載入）——兩個模型疊在一起會把手機記憶體擠爆。
+     */
+    @Volatile var parked = false
 
     /** 載入模型；已載入就直接回傳。callback 在主執行緒。 */
     fun load(ctx: Context, onDone: (Result<Brain>) -> Unit) {
         val app = ctx.applicationContext
         brain?.let { b -> main.post { onDone(Result.success(b)) }; return }
+        if (parked) return
         val m = Prefs.primary(app)
         if (loading) return
         if (!ModelStore.isReady(app, m)) { main.post { onDone(Result.failure(IllegalStateException("尚未下載模型"))) }; return }
@@ -90,6 +96,22 @@ object Assistant {
             loading = false
             main.post { onDone(r) }
         }
+    }
+
+    /** 已經在 AI 執行緒上：直接把平常的大腦載入（已載入就直接回傳）；載不起來回傳 null */
+    fun loadNow(ctx: Context): Brain? {
+        brain?.let { return it }
+        val app = ctx.applicationContext
+        val m = Prefs.primary(app)
+        if (parked || loading || !ModelStore.isReady(app, m) || Prefs.loadError(app, m) != null) return null
+        loading = true
+        try {
+            val b = Brain(app, m)
+            val r = runCatching { b.load() }
+            if (r.isFailure) { runCatching { b.close() }; return null }
+            brain = b
+            return b
+        } finally { loading = false }
     }
 
     fun unload(then: () -> Unit) {

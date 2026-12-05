@@ -73,8 +73,9 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Thread { AiModel.cleanupRemoved(applicationContext); ModelStore.upgradeToFast(applicationContext) }.start()
-        Llama.crumbFile = java.io.File(filesDir, "crumb.txt")
+        Llama.initFiles(filesDir)
         reportLastExit()
+        reportOldCrash()
         // 上次做到一半的遊戲：提醒可以接著做
         // 遊戲還在做（只是畫面重開）就不要誤報「被關掉」
         if (!GameMaker.working) GameMaker.fixNote(this)?.let { n -> runCatching { val log = ChatLog.load(this); log.add(ChatMsg(false, n)); ChatLog.save(this, log) } }
@@ -129,30 +130,61 @@ class MainActivity : Activity() {
             else -> "被系統關掉（代碼 ${info.reason}）"
         } ?: return@runCatching
         val pss = if (info.pss > 0) "，當時用了約 ${info.pss / 1024 / 1024} GB" else ""
-        // 當時 AI 正在做什麼
-        val crumb = runCatching { java.io.File(filesDir, "crumb.txt").readText() }.getOrNull()?.let { "\n當時正在：$it" } ?: ""
-        // 引擎當掉：從系統留下的紀錄找出錯的地方
+        // 當時 AI 正在做什麼（最近三件事）
+        val crumbs = Llama.prevCrumbs.lines().filter { it.isNotBlank() }
+        val crumb = if (crumbs.isEmpty()) "" else "\n當時正在：" + crumbs.takeLast(3).joinToString(" → ")
+        // 引擎當掉：從系統留下的紀錄找出當掉的位置
         var where = ""
+        var culprit: String? = null
         if (info.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE) runCatching {
             val raw = info.traceInputStream?.use { it.readBytes() } ?: return@runCatching
             java.io.File(filesDir, "last_crash.bin").writeBytes(raw)
-            val txt = String(raw, Charsets.ISO_8859_1)
-            val all = Regex("[ -~]{6,}").findAll(txt).map { it.value.trim() }.distinct().toList()
-            // 先找最有用的：GGML 斷言、原始碼位置、記憶體不足
-            val key = all.filter { Regex("GGML|ggml_|llama_|\\.cpp:\\d|\\.c:\\d|\\.h:\\d|failed|out of memory|bad_alloc|terminat|exception|assert|error", RegexOption.IGNORE_CASE).containsMatchIn(it) && !it.contains("art::") && !it.startsWith("[anon") }
-            val hits = (key.take(3) + all.filter { Regex("SIG[A-Z]+").containsMatchIn(it) }.take(1)).distinct()
-            if (hits.isNotEmpty()) where = "\n錯誤紀錄：" + hits.joinToString(" / ").take(300)
+            sp.edit().putBoolean("old_crash_shown", true).apply()
+            where = "\n" + crashDetail(raw, crumbs)
+            culprit = CrashReport.parse(raw)?.let { CrashReport.culprit(it) }
         }
-        // 寫長文／回答時引擎當掉：記下是哪個模型，做遊戲先改用別的
+        // 真的是 llama 引擎當掉才記在那個模型頭上（別的函式庫當掉不關它的事）
         var note = ""
-        if (info.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE || info.reason == android.app.ApplicationExitInfo.REASON_CRASH) {
-            val bad = AiModel.entries.firstOrNull { m -> m.gguf && (crumb.contains(m.fileName) || m.fast.any { crumb.contains(it.first) }) }
+        if (info.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE && culprit == "libllamajni.so") {
+            val all = crumbs.joinToString(" ")
+            val bad = AiModel.entries.firstOrNull { m -> m.gguf && (all.contains(m.fileName) || m.fast.any { all.contains(it.first) }) }
             if (bad != null) {
                 GameMaker.markCrash(this, bad)
-                if (bad == AiModel.NORTHCODE) note = "\n👉 做遊戲先改用 GPT-OSS（North Mini Code 在這支手機上跑長程式會當掉）。"
+                note = "\n👉 下次做遊戲會先改用別的寫程式模型。"
             }
         }
         val msg = ChatMsg(false, "⚠️ 上次 App 跳出去的原因：$why$pss。${info.description?.take(80) ?: ""}$crumb$where$note")
+        val log = ChatLog.load(this); log.add(msg); ChatLog.save(this, log)
+    }
+
+    /** 把系統的當機紀錄整理成看得懂的位置；完整版另外存到「下載」資料夾，方便傳給開發者 */
+    private fun crashDetail(raw: ByteArray, crumbs: List<String>): String {
+        val t = CrashReport.parse(raw) ?: return "（當機紀錄讀不出來）"
+        val build = runCatching { assets.open("build.txt").bufferedReader().use { it.readText().trim() } }.getOrDefault("dev")
+        val engineLog = runCatching { Llama.lastLog()?.readLines()?.takeLast(25)?.joinToString("\n") }.getOrNull() ?: ""
+        val full = CrashReport.full(t, "版本：$build\n手機：${android.os.Build.MODEL}（Android ${android.os.Build.VERSION.RELEASE}）\n" +
+            "當時正在：\n" + crumbs.joinToString("\n") { "  $it" }) +
+            (if (engineLog.isNotBlank()) "\n--- llama 引擎最後的訊息 ---\n$engineLog\n" else "")
+        val name = "助理當機紀錄_" + java.text.SimpleDateFormat("MMdd_HHmmss").format(java.util.Date()) + ".txt"
+        val saved = runCatching {
+            val cv = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
+                put(android.provider.MediaStore.Downloads.MIME_TYPE, "text/plain")
+            }
+            val uri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)!!
+            contentResolver.openOutputStream(uri)!!.use { it.write(full.toByteArray()) }
+            true
+        }.getOrDefault(false)
+        return CrashReport.short(t) + (if (saved) "\n📄 完整紀錄已存到「下載」資料夾：$name（把這個檔案或這段截圖傳給開發者）" else "") + "\n（版本 ${build.take(7)}）"
+    }
+
+    /** 更新前留下的當機紀錄：新版第一次打開時補解析一次，不用再讓它當一次 */
+    private fun reportOldCrash() = runCatching {
+        val sp = getSharedPreferences("assistant", MODE_PRIVATE)
+        if (sp.getBoolean("old_crash_shown", false)) return@runCatching
+        sp.edit().putBoolean("old_crash_shown", true).apply()
+        val f = java.io.File(filesDir, "last_crash.bin").takeIf { it.exists() && it.length() > 0 } ?: return@runCatching
+        val msg = ChatMsg(false, "🔎 補查到之前那次當機的詳細位置（更新前留下的紀錄）：\n" + crashDetail(f.readBytes(), emptyList()))
         val log = ChatLog.load(this); log.add(msg); ChatLog.save(this, log)
     }
 
@@ -442,9 +474,9 @@ class MainActivity : Activity() {
                         val res = runCatching { (if (kind == GameMaker.Kind.ART) GameMaker.redrawArt(this) { st -> main.post { bv.text = st; setStatus(st) } } else if (kind == GameMaker.Kind.RESUME) GameMaker.resume(this) { st -> main.post { bv.text = st; setStatus(st) } } else GameMaker.build(this, req, modify, gd) { st -> main.post { bv.text = st; setStatus(st) } }) }
                         main.post {
                             res.onSuccess { f ->
-                                r.text = "🎮 「${GameMaker.titleOf(f)}」${if (modify) "改好了" else "做好了"}！點這裡開始玩\n" +
+                                r.text = "🎮 「${GameMaker.titleOf(f)}」${if (modify) "改好了" else "做好了"}！點這裡開始玩\n" + GameMaker.lastSummary +
                                     GameMaker.howTo(f).let { if (it.isNotEmpty()) "$it\n" else "" } + (if (GameMaker.isGodot(f)) "📦 Godot 專案已存到「下載」資料夾：${GameMaker.titleOf(f)}_Godot.zip。打開 Godot 編輯器 →「匯入」選這個 zip → 執行。\n" else "") +
-                                    "想調整就直接說，例如「球太快」「加音效」「難一點」；說「不改了」結束修改。"
+                                    GameMaker.editHint(f)
                                 bv.text = r.text
                                 bv.setOnClickListener { GameMaker.play(this, f) }
                                 GameMaker.play(this, f)
@@ -924,6 +956,8 @@ class MainActivity : Activity() {
     }
 
     private fun ensureLoaded() {
+        // 做遊戲時平常的模型暫時關著（記憶體讓給寫程式的模型），做完會自動載回來，這裡不要插手
+        if (Assistant.parked) { setStatus("🎮 做遊戲中（做完會自動載回平常的模型）"); return }
         val m = Prefs.primary(this)
         brain?.let { b ->
             // 剛下載好 E4B、切換成雙模型：換成平常用的模型

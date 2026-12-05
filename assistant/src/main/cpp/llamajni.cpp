@@ -1,8 +1,14 @@
 // llama.cpp 的 JNI 包裝：載入 GGUF、套聊天格式、串流產生文字。
 #include <jni.h>
 #include <android/log.h>
+#include <android/set_abort_message.h>
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <mutex>
 #include <string>
 #include <vector>
 #include "llama.h"
@@ -24,9 +30,58 @@ struct Session {
     int n_threads = 4;
     mtmd_context *mctx = nullptr;    // 看圖模組
     bool dirty = false;              // KV cache 裡有圖片，下次要全部重算
+    // 固定的運算執行緒：一組產生文字用，一組讀題目用（多兩顆核心）
+    ggml_threadpool *tp = nullptr;
+    ggml_threadpool *tp_batch = nullptr;
 };
 
 std::string g_error;
+
+// ---------- 診斷：引擎的訊息寫到檔案，當掉的原因下次開 App 看得到 ----------
+FILE *g_logf = nullptr;
+std::mutex g_log_mu;
+
+void log_write(const char *prefix, const char *text, bool flush) {
+    std::lock_guard<std::mutex> lk(g_log_mu);
+    if (!g_logf || !text) return;
+    if (prefix) fputs(prefix, g_logf);
+    fputs(text, g_logf);
+    if (flush) fflush(g_logf);
+}
+
+void on_llama_log(enum ggml_log_level level, const char *text, void *) {
+    if (level == GGML_LOG_LEVEL_DEBUG || !text) return;
+    size_t n = strlen(text);
+    const char *prefix = level == GGML_LOG_LEVEL_ERROR ? "E " : level == GGML_LOG_LEVEL_WARN ? "W " : nullptr;
+    log_write(prefix, text, n > 0 && text[n - 1] == '\n');
+}
+
+// ggml 的 GGML_ASSERT 失敗：把訊息留在紀錄檔和系統的當機紀錄裡（原本只印到看不到的地方）
+void on_ggml_abort(const char *message) {
+    log_write("\nABORT ", message ? message : "?", false);
+    log_write(nullptr, "\n", true);
+    if (message) android_set_abort_message(message);
+    __android_log_print(ANDROID_LOG_FATAL, "llamajni", "ggml abort: %s", message ? message : "?");
+}
+
+std::terminate_handler g_prev_terminate = nullptr;
+
+// C++ 的 std::terminate（沒接住的例外等）：先記下原因再照原本的方式結束
+void on_terminate() {
+    char buf[600];
+    snprintf(buf, sizeof(buf), "std::terminate in llamajni: no active exception");
+    if (std::exception_ptr e = std::current_exception()) {
+        try { std::rethrow_exception(e); }
+        catch (const std::exception &ex) { snprintf(buf, sizeof(buf), "std::terminate in llamajni: uncaught exception: %s", ex.what()); }
+        catch (...) { snprintf(buf, sizeof(buf), "std::terminate in llamajni: uncaught non-standard exception"); }
+    }
+    log_write("\nTERMINATE ", buf, false);
+    log_write(nullptr, "\n", true);
+    android_set_abort_message(buf);
+    __android_log_print(ANDROID_LOG_FATAL, "llamajni", "%s", buf);
+    if (g_prev_terminate) g_prev_terminate();
+    abort();
+}
 
 std::string jstr(JNIEnv *env, jstring s) {
     if (!s) return {};
@@ -64,10 +119,12 @@ bool decode_tokens(Session *s, const std::vector<llama_token> &toks, size_t from
 
 
 // 產生文字直到停止詞／結束；回傳產生的內容
-std::string sample_loop(JNIEnv *env, Session *s, jint max_tokens, jfloat temp, jobjectArray stops, jobject cb) {
+std::string sample_loop(JNIEnv *env, Session *s, jint max_tokens, jfloat temp, jfloat penalty, jobjectArray stops, jobject cb) {
     llama_sampler *smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
-    // 避免玩久了一直重複同樣的字句（越玩越亂）
-    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(llama_vocab_n_tokens(s->vocab), 256, 1.12f, 0.0f, 0.0f));
+    // 聊天：避免玩久了一直重複同樣的字句（越玩越亂）。
+    // 寫程式／JSON 不能用：程式本來就一直重複 ; ) } 和變數名稱，一罰就會寫出拼錯的名稱和壞掉的括號
+    if (penalty > 1.001f)
+        llama_sampler_chain_add(smpl, llama_sampler_init_penalties(llama_vocab_n_tokens(s->vocab), 256, penalty, 0.0f, 0.0f));
     if (temp <= 0.01f) {
         llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
     } else {
@@ -100,6 +157,8 @@ std::string sample_loop(JNIEnv *env, Session *s, jint max_tokens, jfloat temp, j
             jbyteArray a = tobytes(env, out);
             env->CallVoidMethod(cb, onText, a);
             env->DeleteLocalRef(a);
+            // Kotlin 那邊顯示進度時出錯：不能帶著錯誤繼續呼叫 JNI（系統會直接把 App 關掉），清掉、停止產生
+            if (env->ExceptionCheck()) { env->ExceptionDescribe(); env->ExceptionClear(); log_write("W ", "progress callback threw; generation stopped\n", true); break; }
         }
     }
     llama_sampler_free(smpl);
@@ -138,9 +197,36 @@ Java_com_gtrans_assistant_LlamaJni_nativeLoad(JNIEnv *env, jobject, jstring path
         s->ctx = llama_init_from_model(s->model, cp);
     }
     if (!s->ctx) { g_error = "記憶體不夠，無法建立對話"; llama_model_free(s->model); delete s; return 0; }
+    // 運算執行緒固定開一組就好。沒有這段的話，引擎每算一個字都會重新開、關一次執行緒
+    //（寫一篇遊戲程式就是幾萬次），比較慢，記憶體吃緊時還可能開不出執行緒而整個當掉。
+    {
+        ggml_threadpool_params tpp = ggml_threadpool_params_default(n_threads);
+        ggml_threadpool_params tpb = ggml_threadpool_params_default(n_threads + 2);
+        s->tp = ggml_threadpool_new(&tpp);
+        s->tp_batch = ggml_threadpool_new(&tpb);
+        if (s->tp && s->tp_batch) llama_attach_threadpool(s->ctx, s->tp, s->tp_batch);
+    }
     s->vocab = llama_model_get_vocab(s->model);
     LOGI("loaded %s", p.c_str());
     return reinterpret_cast<jlong>(s);
+}
+
+// 引擎的訊息寫到這個檔案（每次開 App 第一次載入模型前呼叫一次）
+JNIEXPORT void JNICALL
+Java_com_gtrans_assistant_LlamaJni_nativeLogFile(JNIEnv *env, jobject, jstring path) {
+    std::string p = jstr(env, path);
+    {
+        std::lock_guard<std::mutex> lk(g_log_mu);
+        if (g_logf) fclose(g_logf);
+        g_logf = fopen(p.c_str(), "w");
+    }
+    static bool hooked = false;
+    if (!hooked) {
+        hooked = true;
+        llama_log_set(on_llama_log, nullptr);
+        ggml_set_abort_callback(on_ggml_abort);
+        g_prev_terminate = std::set_terminate(on_terminate);
+    }
 }
 
 JNIEXPORT jstring JNICALL
@@ -175,15 +261,15 @@ Java_com_gtrans_assistant_LlamaJni_nativeTemplate(JNIEnv *env, jobject, jlong h,
 // 產生回答。prompt 是整段對話；跟上次相同的開頭會沿用，不用重算。
 // 回傳：產生的文字（UTF-8 bytes）；null = 對話太長（Kotlin 端要刪掉舊內容再試）
 static jbyteArray generate_impl(JNIEnv *env, jlong h, jbyteArray prompt_bytes,
-                               jint max_tokens, jfloat temp, jobjectArray stops, jobject cb);
+                               jint max_tokens, jfloat temp, jfloat penalty, jobjectArray stops, jobject cb);
 
 // 引擎丟出 C++ 例外時不要讓整個 App 當掉：接住、記下原因、回傳 null
 JNIEXPORT jbyteArray JNICALL
 Java_com_gtrans_assistant_LlamaJni_nativeGenerate(JNIEnv *env, jobject, jlong h, jbyteArray prompt_bytes,
-                                               jint max_tokens, jfloat temp, jobjectArray stops, jobject cb) {
+                                               jint max_tokens, jfloat temp, jfloat penalty, jobjectArray stops, jobject cb) {
     g_error.clear();
     try {
-        return generate_impl(env, h, prompt_bytes, max_tokens, temp, stops, cb);
+        return generate_impl(env, h, prompt_bytes, max_tokens, temp, penalty, stops, cb);
     } catch (const std::exception &e) {
         g_error = std::string("引擎錯誤：") + e.what();
     } catch (...) {
@@ -198,7 +284,7 @@ Java_com_gtrans_assistant_LlamaJni_nativeGenerate(JNIEnv *env, jobject, jlong h,
 }
 
 static jbyteArray generate_impl(JNIEnv *env, jlong h, jbyteArray prompt_bytes,
-                               jint max_tokens, jfloat temp, jobjectArray stops, jobject cb) {
+                               jint max_tokens, jfloat temp, jfloat penalty, jobjectArray stops, jobject cb) {
     auto *s = reinterpret_cast<Session *>(h);
     s->cancel = false;
     std::string prompt = jbytes(env, prompt_bytes);
@@ -235,7 +321,7 @@ static jbyteArray generate_impl(JNIEnv *env, jlong h, jbyteArray prompt_bytes,
     }
     s->past = toks;
 
-    return tobytes(env, sample_loop(env, s, max_tokens, temp, stops, cb));
+    return tobytes(env, sample_loop(env, s, max_tokens, temp, penalty, stops, cb));
 }
 
 // 載入看圖模組（mmproj）
@@ -307,7 +393,7 @@ static jbyteArray generate_image_impl(JNIEnv *env, jlong h, jbyteArray prompt_by
     mtmd_input_chunks_free(chunks);
     if (r != 0) { g_error = "看圖計算失敗"; return nullptr; }
     // past 留空：位置由 KV cache 接著算；下次文字對話會因為 dirty 全部重算
-    return tobytes(env, sample_loop(env, s, max_tokens, temp, stops, cb));
+    return tobytes(env, sample_loop(env, s, max_tokens, temp, 1.12f, stops, cb));
 }
 
 JNIEXPORT void JNICALL
@@ -326,7 +412,9 @@ JNIEXPORT void JNICALL
 Java_com_gtrans_assistant_LlamaJni_nativeFree(JNIEnv *, jobject, jlong h) {
     auto *s = reinterpret_cast<Session *>(h);
     if (s->mctx) mtmd_free(s->mctx);
-    if (s->ctx) llama_free(s->ctx);
+    if (s->ctx) { llama_detach_threadpool(s->ctx); llama_free(s->ctx); }
+    if (s->tp_batch) ggml_threadpool_free(s->tp_batch);
+    if (s->tp) ggml_threadpool_free(s->tp);
     if (s->model) llama_model_free(s->model);
     delete s;
 }

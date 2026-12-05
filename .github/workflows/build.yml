@@ -48,8 +48,21 @@ jobs:
           curl -sfL --retry 4 --retry-all-errors -o assistant/src/main/assets/opencc_ts.txt https://raw.githubusercontent.com/BYVoid/OpenCC/master/data/dictionary/TSCharacters.txt
           ls -la assistant/src/main/jniLibs/arm64-v8a assistant/src/main/assets
 
+      - name: Game template metadata and build stamp
+        run: |
+          node assistant/tools/tplmeta.js
+          echo "${GITHUB_SHA} $(date -u +%Y-%m-%dT%H:%MZ)" > assistant/src/main/assets/build.txt
+          cat assistant/src/main/assets/build.txt
+
       - name: Build
         run: gradle :app:assembleRelease :assistant:assembleRelease --stacktrace
+
+      # 沒去掉符號的引擎函式庫：手機回報當機位置（函式庫＋位址）時，用它對回原始碼的函式和行號
+      - name: Keep unstripped llama engine for crash symbolication
+        run: |
+          so=$(find assistant/build/intermediates -path "*obj/arm64-v8a/libllamajni.so" | head -1)
+          echo "unstripped: $so"; ls -la "$so"
+          zip -j llamajni-symbols.zip "$so" assistant/src/main/assets/build.txt
 
       - name: Rename APK
         run: |
@@ -77,5 +90,7 @@ jobs:
           tag_name: assistant-latest
           name: 離線助理（最新版）
           body: 手機打開這頁，點下面的 OfflineAssistant.apk 下載安裝。
-          files: OfflineAssistant.apk
+          files: |
+            OfflineAssistant.apk
+            llamajni-symbols.zip
           make_latest: false

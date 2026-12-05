@@ -17,7 +17,12 @@ android {
         versionName = "1.0"
         ndk { abiFilters += listOf("arm64-v8a") }
         externalNativeBuild {
-            cmake { arguments += listOf("-DCMAKE_BUILD_TYPE=Release") }
+            cmake {
+                arguments += listOf("-DCMAKE_BUILD_TYPE=Release")
+                // 留下行號資訊（只在沒去符號的那份裡；裝到手機的 APK 一樣會去掉，不會變大）
+                cFlags += listOf("-g1")
+                cppFlags += listOf("-g1")
+            }
         }
     }
 

@@ -133,11 +133,22 @@
       ctx.globalAlpha = 0.85; ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(s.cx + s.x * s.r, s.cy + s.y * s.r, s.r * 0.45, 0, 7); ctx.fill(); ctx.restore();
     }
   }
+  // 顏色 → [r,g,b]；不是 #rgb/#rrggbb 也盡量認（顏色名稱、rgb()），認不得就用灰色（不能讓畫圖出錯）
+  function rgbOf(v) {
+    var s = String(v == null ? '' : v).trim(), m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s);
+    if (!m && isColor(s)) {
+      colorProbe.fillStyle = '#000'; colorProbe.fillStyle = s; s = String(colorProbe.fillStyle);
+      m = /^#([0-9a-f]{6})$/i.exec(s);
+      if (!m) { var q = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(s); if (q) return [+q[1], +q[2], +q[3]]; }
+    }
+    if (!m) return [136, 136, 136];
+    var c = m[1]; if (c.length === 3) c = c.replace(/(.)/g, '$1$1');
+    var n = parseInt(c, 16); return [n >> 16, n >> 8 & 255, n & 255];
+  }
   function shade(hex, p) {
-    var c = hex.replace('#', ''); if (c.length === 3) c = c.replace(/(.)/g, '$1$1');
-    var n = parseInt(c, 16), r = n >> 16, g = n >> 8 & 255, b = n & 255;
+    var c = rgbOf(hex);
     function f(v) { return Math.round(p < 0 ? v * (1 + p) : v + (255 - v) * p); }
-    return 'rgb(' + f(r) + ',' + f(g) + ',' + f(b) + ')';
+    return 'rgb(' + f(c[0]) + ',' + f(c[1]) + ',' + f(c[2]) + ')';
   }
   GK.shade = shade;
 
@@ -168,10 +179,11 @@
     }
     try {
       ctx.save();
-      if (shakeT > 0) { ctx.translate(GK.rand(-shakeP, shakeP), GK.rand(-shakeP, shakeP)); }
-      if (cur && cur.draw) cur.draw(ctx); else { ctx.fillStyle = '#0b1020'; ctx.fillRect(0, 0, GK.W, GK.H); }
-      drawFx();
-      ctx.restore();
+      try {
+        if (shakeT > 0) { ctx.translate(GK.rand(-shakeP, shakeP), GK.rand(-shakeP, shakeP)); }
+        if (cur && cur.draw) cur.draw(ctx); else { ctx.fillStyle = '#0b1020'; ctx.fillRect(0, 0, GK.W, GK.H); }
+        drawFx();
+      } finally { ctx.restore(); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; }
       drawControls();
       if (flashT > 0) { ctx.save(); ctx.globalAlpha = Math.min(1, flashT / flashMax) * 0.6; ctx.fillStyle = flashC; ctx.fillRect(0, 0, GK.W, GK.H); ctx.restore(); }
     } catch (e) { reportErr(e); }
@@ -301,7 +313,10 @@
       ctx.fillStyle = 'rgba(0,0,0,.15)'; ctx.fillRect(0, 0, GK.W, GK.H);
     } else {
       colors = colors || ['#1b2a6b', '#0b1020'];
-      var g = ctx.createLinearGradient(0, 0, 0, GK.H); g.addColorStop(0, colors[0]); g.addColorStop(1, colors[1]);
+      var g = ctx.createLinearGradient(0, 0, 0, GK.H);
+      // 顏色寫錯（不是合法的色碼）時 addColorStop 會丟錯、整個畫面變黑：改用預設色
+      try { g.addColorStop(0, colors[0]); g.addColorStop(1, colors[1]); }
+      catch (e) { g = ctx.createLinearGradient(0, 0, 0, GK.H); g.addColorStop(0, '#1b2a6b'); g.addColorStop(1, '#0b1020'); }
       ctx.fillStyle = g; ctx.fillRect(0, 0, GK.W, GK.H);
       ctx.fillStyle = 'rgba(255,255,255,.5)';
       for (var i = 0; i < 40; i++) { var sx = (i * 97.3) % GK.W, sy = ((i * 53.7 + (scrollY || 0) * (0.3 + (i % 3) * 0.2)) % GK.H + GK.H) % GK.H; ctx.fillRect(sx, sy, 2, 2); }
@@ -391,14 +406,45 @@
     if (typeof score !== 'number') score = Number(score) || 0; var b = GK.load('best', 0); if (score > b) { GK.save('best', score); return { best: score, isNew: true }; } return { best: b, isNew: false }; };
 
   // 範本用：把模型填的設定（window.CFG）蓋到預設值上；陣列有給就整個換掉
+  var colorProbe = null;
+  function isColor(v) {
+    if (typeof v !== 'string' || !v) return false;
+    try {
+      colorProbe = colorProbe || document.createElement('canvas').getContext('2d');
+      colorProbe.fillStyle = '#010203'; colorProbe.fillStyle = v;
+      if (colorProbe.fillStyle !== '#010203') return true;
+      colorProbe.fillStyle = '#040506'; colorProbe.fillStyle = v;
+      return colorProbe.fillStyle !== '#040506';
+    } catch (e) { return false; }
+  }
+  GK.isColor = isColor;
+  // 設定合併：以範本的預設為準，逐項檢查型別；模型填錯、少填的地方一律用預設（不會因為設定寫壞就整個黑畫面）
   GK.config = function (def) {
     function merge(d, c) {
       if (c == null) return d;
-      if (Array.isArray(d)) return Array.isArray(c) && c.length ? c : d;
-      if (typeof d === 'object' && d) { var o = {}; for (var k in d) o[k] = merge(d[k], c[k]); for (var k2 in c) if (!(k2 in o)) o[k2] = c[k2]; return o; }
-      return (typeof c === typeof d || d == null) ? c : d;
+      if (Array.isArray(d)) {
+        if (!Array.isArray(c) || !c.length) return d;
+        if (!d.length) return c;
+        var out = [];
+        for (var i = 0; i < c.length && i < 60; i++) out.push(merge(d[i < d.length ? i : i % d.length], c[i]));
+        return out;
+      }
+      if (d && typeof d === 'object') {
+        if (typeof c !== 'object' || Array.isArray(c)) return d;
+        var o = {}; for (var k in d) o[k] = merge(d[k], c[k]);
+        for (var k2 in c) if (!(k2 in o)) o[k2] = c[k2];
+        return o;
+      }
+      if (typeof d === 'number') { var n = typeof c === 'number' ? c : (typeof c === 'string' && c.trim() !== '' ? Number(c) : NaN); return isFinite(n) ? n : d; }
+      if (typeof d === 'string') {
+        // 預設是顏色的欄位：填的不是合法顏色就用預設（不然畫漸層時會出錯、整個畫面變黑）
+        if (/^(#|rgb|hsl)/i.test(d)) return isColor(c) ? c : d;
+        return (typeof c === 'string' || typeof c === 'number') ? String(c) : d;
+      }
+      if (typeof d === 'boolean') return typeof c === 'boolean' ? c : (c === 'true' ? true : c === 'false' ? false : d);
+      return c;
     }
-    return merge(def, window.CFG || {});
+    try { return merge(def, window.CFG || {}); } catch (e) { return def; }
   };
   // 數字保險：模型填錯時用預設
   GK.num = function (v, d, lo, hi) { v = Number(v); if (!isFinite(v)) v = d; if (lo != null) v = Math.max(lo, v); if (hi != null) v = Math.min(hi, v); return v; };

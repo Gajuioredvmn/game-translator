@@ -11,6 +11,10 @@ const C = GK.config({
 });
 const COLS = GK.clamp(Math.round(GK.num(C.cols, 7)), 5, 9), ROWS = GK.clamp(Math.round(GK.num(C.rows, 8)), 5, 10);
 const TYPES = C.tiles.slice(0, 7); let s;
+// 至少要 4 種方塊：太少種的話一開局就全部連在一起，永遠排不出不會自動消除的盤面（畫面會卡死）
+[['red', '🍎'], ['yellow', '🍋'], ['green', '🍀'], ['blue', '💎'], ['purple', '🍇'], ['orange', '🍊']].forEach(function (b) {
+  if (TYPES.length < 4) TYPES.push({ id: b[0] + TYPES.length, name: b[0], emoji: b[1] });
+});
 function cell() { return Math.min((GK.W - 20) / COLS, (GK.H - 230) / ROWS); }
 function org() { const c = cell(); return { x: (GK.W - c * COLS) / 2, y: 120 + (GK.H - 230 - c * ROWS) / 2 }; }
 function rt() { return GK.randi(0, Math.min(TYPES.length, 3 + Math.min(4, Math.floor(s.level / 2) + 2)) - 1); }

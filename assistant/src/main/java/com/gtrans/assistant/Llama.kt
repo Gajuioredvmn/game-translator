@@ -77,7 +77,9 @@ class Llama private constructor(private var handle: Long, private val style: Str
             if (think) onPartial(answerOf(raw(b)) ?: "（認真想中…）") else onPartial(decode(b))
         }
         crumb("回答中（$name，最多 $maxTokens 字）")
-        val out = LlamaJni.nativeGenerate(handle, prompt, maxTokens, temp, stops, cb) ?: return null
+        val out = LlamaJni.nativeGenerate(handle, prompt, maxTokens, temp, 1.12f, stops, cb)
+        crumb("回答結束（$name）")
+        if (out == null) return null
         return if (think) (answerOf(raw(out)) ?: decode(out)) else decode(out)
     }
 
@@ -125,8 +127,10 @@ class Llama private constructor(private var handle: Long, private val style: Str
     fun write(system: String, user: String, maxTokens: Int, temp: Float, special: String, shown: String, onPartial: (String) -> Unit): String {
         val prompt = (format(listOf(Msg("system", system), Msg("user", user)), false) + special + shown).toByteArray(Charsets.UTF_8)
         crumb("寫長文中（$name，最多 $maxTokens 字）")
-        val out = LlamaJni.nativeGenerate(handle, prompt, maxTokens, temp, stops, TextCallback { onPartial(shown + decode(it)) })
-            ?: throw IllegalStateException(LlamaJni.nativeLastError().takeIf { it.startsWith("引擎錯誤") } ?: "內容太長")
+        // 寫程式／設定檔不加「避免重複」的處罰（程式本來就會一直重複符號和變數名稱，罰了會寫壞）
+        val out = LlamaJni.nativeGenerate(handle, prompt, maxTokens, temp, 1.0f, stops, TextCallback { onPartial(shown + decode(it)) })
+        crumb("寫長文結束（$name）")
+        if (out == null) throw IllegalStateException(LlamaJni.nativeLastError().takeIf { it.startsWith("引擎錯誤") } ?: "內容太長")
         return shown + decode(out)
     }
 
@@ -151,15 +155,60 @@ class Llama private constructor(private var handle: Long, private val style: Str
     fun cancel() { if (handle != 0L) LlamaJni.nativeCancel(handle) }
 
     override fun close() {
-        if (handle != 0L) { LlamaJni.nativeFree(handle); handle = 0 }
+        if (handle != 0L) {
+            crumb("釋放模型 $name")
+            LlamaJni.nativeFree(handle); handle = 0
+            crumb("模型已釋放 $name")
+        }
     }
 
     companion object {
-        /** 當掉時知道正在做什麼：寫進一個小檔案，下次開 App 顯示 */
+        /** 當掉時知道正在做什麼：最近幾件事寫進一個小檔案，下次開 App 顯示 */
         @Volatile var crumbFile: java.io.File? = null
-        fun crumb(s: String) { runCatching { crumbFile?.writeText(s + " @" + java.text.SimpleDateFormat("HH:mm:ss").format(java.util.Date())) } }
+            private set
+        /** 上一次執行（可能是當掉的那次）最後在做的幾件事 */
+        @Volatile var prevCrumbs = ""
+            private set
+        /** 開 App 時呼叫一次：先把上一次留下的紀錄讀起來，之後才開始寫新的 */
+        fun initFiles(dir: java.io.File) {
+            if (crumbFile != null) return
+            synchronized(crumbs) {
+                if (crumbFile != null) return
+                val f = java.io.File(dir, "crumb.txt")
+                prevCrumbs = runCatching { f.readText() }.getOrDefault("")
+                logFile = java.io.File(dir, "llama_log.txt")
+                crumbFile = f
+            }
+        }
+        private val crumbs = ArrayDeque<String>()
+        fun crumb(s: String) {
+            runCatching {
+                synchronized(crumbs) {
+                    crumbs.addLast(s + " @" + java.text.SimpleDateFormat("HH:mm:ss").format(java.util.Date()))
+                    while (crumbs.size > 8) crumbs.removeFirst()
+                    crumbFile?.writeText(crumbs.joinToString("\n"))
+                }
+            }
+        }
+
+        /** 引擎自己的訊息（載入過程、錯誤、GGML 斷言）寫到這個檔案；上一次執行的留在 .prev */
+        @Volatile var logFile: java.io.File? = null
+        @Volatile private var logStarted = false
+        /** 上一次執行留下的引擎訊息（當機報告用） */
+        fun lastLog(): java.io.File? = logFile?.let { f -> if (logStarted) java.io.File(f.path + ".prev") else f }?.takeIf { it.exists() }
+        private fun startLog() {
+            if (logStarted) return
+            val f = logFile ?: return
+            synchronized(crumbs) {
+                if (logStarted) return
+                runCatching { if (f.exists()) { val prev = java.io.File(f.path + ".prev"); prev.delete(); f.renameTo(prev) } }
+                runCatching { LlamaJni.nativeLogFile(f.absolutePath) }
+                logStarted = true
+            }
+        }
 
         fun load(path: String, style: String? = null, maxCtx: Int = 8192): Llama {
+            startLog()
             crumb("載入模型 " + java.io.File(path).name + "（記憶 $maxCtx）")
             // Snapdragon 8 Elite：6 顆效能核心給 AI 用
             val threads = (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 6)
@@ -184,7 +233,8 @@ object LlamaJni {
     external fun nativeLoad(path: String, nCtx: Int, nThreads: Int): Long
     external fun nativeLastError(): String
     external fun nativeTemplate(h: Long, roles: Array<String>, contents: Array<ByteArray>): ByteArray?
-    external fun nativeGenerate(h: Long, prompt: ByteArray, maxTokens: Int, temp: Float, stops: Array<String>, cb: Llama.TextCallback): ByteArray?
+    external fun nativeGenerate(h: Long, prompt: ByteArray, maxTokens: Int, temp: Float, penalty: Float, stops: Array<String>, cb: Llama.TextCallback): ByteArray?
+    external fun nativeLogFile(path: String)
     external fun nativeLoadVision(h: Long, path: String): Boolean
     external fun nativeMarker(): String
     external fun nativeGenerateImage(h: Long, prompt: ByteArray, rgb: ByteArray, w: Int, hgt: Int, maxTokens: Int, temp: Float, stops: Array<String>, cb: Llama.TextCallback): ByteArray?

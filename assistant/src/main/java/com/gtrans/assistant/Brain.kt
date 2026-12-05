@@ -212,6 +212,12 @@ class Brain(private val ctx: Context, val model: AiModel) : AutoCloseable {
     /**
      * 獨立的一次問答（代為操控用），不影響聊天的上下文。
      */
+    /** 一次性的長回答（不進聊天紀錄）：做遊戲時請模型設計內容用 */
+    fun design(system: String, user: String): String {
+        llama?.let { return stripThink(it.write(system, user, 1500, 0.5f) {}).trim() }
+        return oneShot(system, user)
+    }
+
     fun oneShot(system: String, user: String, image: ByteArray? = null): String {
         if (image != null && !canSee) throw IllegalStateException("這個模型在你的手機上目前不能看圖")
         llama?.let { return stripThink(it.once(system, user)).trim() }

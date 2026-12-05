@@ -27,10 +27,12 @@ object GameMaker {
     /** 剛聊到做遊戲：短短一句「打磚塊呢」也算要做 */
     @Volatile private var talkUntil = 0L
     /** 用在 INFO：說明可以做什麼 */
-    const val INFO_TEXT = "🎮 我可以幫你做手機上玩的遊戲（完全離線）。這幾種有事先做好、測過的完整範本，最穩也最好玩：" +
+    const val INFO_TEXT = "🎮 我可以幫你做手機上玩的遊戲（完全離線）。\n" +
+        "這 11 種有做好、測過的完整遊戲，說出類型和想要的主題，一兩分鐘就做好（我負責照你的主題取名字、寫故事、配圖）：" +
         "塔防、彈幕射擊、割草生存、橫版動作（像雙截龍）、橫向跳躍（像瑪利歐）、消除益智、跑酷、第一人稱射擊（像毀滅戰士）、武俠 RPG、戰棋、大富翁。" +
-        "其他類型（打磚塊、貪吃蛇…）也可以，會從零寫。\n直接說「幫我做一個打磚塊」就開始做（要幾分鐘），做好會自動打開；" +
-        "之後說「球太快」「加第二關」「加音效」就能改。\n想要 Godot 版就說「用 Godot 做一個打磚塊」，會做成 Godot 4 專案存到「下載」資料夾。"
+        "例如「幫我做一個忍者主題的塔防」。做好之後可以說「改成太空主題」「主角換成貓」「難一點」「重新畫圖」。\n" +
+        "其他類型（打磚塊、貪吃蛇…）會請寫程式的大模型從零寫，要幾分鐘，成功率比較低。\n" +
+        "想要 Godot 版就說「用 Godot 做一個打磚塊」，會做成 Godot 4 專案存到「下載」資料夾。"
     /** 做好的遊戲要怎麼稱呼（給 FOLLOW 用） */
     var followName = ""
 
@@ -116,7 +118,9 @@ object GameMaker {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    fun cancel() { runCatching { running?.cancel() } }
+    /** 使用者按了停止 */
+    @Volatile private var cancelled = false
+    fun cancel() { cancelled = true; runCatching { running?.cancel() } }
 
     fun unload() { runCatching { coder?.close() }; coder = null; coderModel = null }
 
@@ -159,7 +163,7 @@ object GameMaker {
     /** 畫圖時被關掉的遊戲：提醒（只提醒一次） */
     fun artNote(ctx: Context): String? {
         val p = sp(ctx).getString("art_pending", null) ?: return null
-        sp(ctx).edit().remove("art_pending").apply()
+        sp(ctx).edit().remove("art_pending").putInt("art_crash", sp(ctx).getInt("art_crash", 0) + 1).apply()
         val f = File(p).takeIf { it.exists() } ?: return null
         return "🎮「${titleOf(f)}」程式已經做好了，是在畫圖片時被系統關掉（遊戲照樣能玩，圖先用 emoji 代替）。點這裡開始玩；說「重新畫圖」會再畫一次。"
     }
@@ -172,11 +176,12 @@ object GameMaker {
         val app = ctx.applicationContext
         GameBuildService.start(app)
         working = true
+        cancelled = false
         var ok = false
         try {
             runCatching { unload() }
-            sp(ctx).edit().putString("art_pending", f.absolutePath).commit()
-            makeArt(ctx, f, f.readText(), null) { st -> onStage(st); GameBuildService.update(app, st) }
+            sp(ctx).edit().putString("art_pending", f.absolutePath).putInt("art_crash", 0).commit()
+            makeArt(ctx, f, f.readText(), null, force = true) { st -> onStage(st); GameBuildService.update(app, st) }
             sp(ctx).edit().remove("art_pending").apply()
             ok = true
             return f
@@ -188,10 +193,11 @@ object GameMaker {
 
     /** 做完遊戲：放掉寫程式的模型，把平常的大腦載回來 */
     private fun restoreBrain(ctx: Context) {
-        if (!closedBrain) return
+        if (!closedBrain && !Assistant.parked) return
         closedBrain = false
         unload()
         System.gc()
+        Assistant.parked = false
         Assistant.load(ctx) { }
     }
 
@@ -200,8 +206,8 @@ object GameMaker {
 
     /** 選寫程式的模型（一次只留一個大模型在記憶體） */
     private fun pickLlama(ctx: Context, onStage: (String) -> Unit): Pair<Llama, AiModel> {
-        // GPT-OSS 之前當掉是引擎的錯（已修好），把它的紀錄清掉一次
-        if (!sp(ctx).getBoolean("reset_v2", false)) sp(ctx).edit().remove("crash_${AiModel.GPTOSS.id}").putBoolean("reset_v2", true).apply()
+        // 之前的「這個模型會當掉」是用不準的線索記的（當掉的其實不一定是它）：全部清掉一次，之後只在確定是 llama 引擎當掉時才記
+        if (!sp(ctx).getBoolean("reset_v3", false)) sp(ctx).edit().apply { CODERS.forEach { remove("crash_${it.id}") } }.putBoolean("reset_v3", true).apply()
         val ready = CODERS.filter { ModelStore.isReady(ctx, it) }
         // 在這支手機當過的模型排到最後
         val m = (ready.filter { crashes(ctx, it) == 0 } + ready.filter { crashes(ctx, it) > 0 }).firstOrNull()
@@ -227,7 +233,9 @@ object GameMaker {
         runCatching { if (!Ear.isRunning()) Ear.release() }
         Assistant.smart?.let { s -> Assistant.smart = null; runCatching { s.close() } }
         // 平常的大腦（E4B 等）也先關掉，把記憶體全部讓給寫程式的模型；寫完再載回來
-        Assistant.brain?.let { b -> if (b.model !in CODERS) { Assistant.brain = null; runCatching { b.close() }; closedBrain = true } }
+        // 這段時間不准別的地方（切回 App、語音服務）又把平常的大腦載回來，兩個模型疊在一起會擠爆記憶體
+        Assistant.parked = true
+        Assistant.brain?.let { b -> if (b.model !in CODERS) { Llama.crumb("做遊戲：先關掉平常的模型 ${b.model.id}"); Assistant.brain = null; runCatching { b.close() }; closedBrain = true } }
         System.gc()
         // 記憶 16K（遊戲程式長）
         val l = Llama.load(m.file(ctx).absolutePath, null, 16384)
@@ -319,21 +327,30 @@ GAME DESIGN (it must NOT feel basic):
     // ---------- 遊戲圖片（NPU 畫） ----------
     fun artFile(f: File) = File(f.path + ".art.json")
 
-    /** 讀出程式裡的 ART 清單，用 NPU 畫圖；角色去背。之前畫過一樣描述的就沿用 */
-    private fun makeArt(ctx: Context, f: File, code: String, prev: File?, onStage: (String) -> Unit) {
+    /** 一個遊戲最多畫幾張圖 */
+    private const val MAX_ART = 12
+
+    /**
+     * 讀出程式裡的 ART 清單，用 NPU 畫圖。之前畫過一樣描述的就沿用。
+     * 角色的白底在遊戲裡自動挖掉（GameKit 做），這裡不再另外跑去背模型——少載入一個引擎，少一個會當掉的地方。
+     */
+    private fun makeArt(ctx: Context, f: File, code: String, prev: File?, force: Boolean = false, onStage: (String) -> Unit) {
         if (!NpuDream.anyReady(ctx)) return
         val body = Regex("const\\s+ART\\s*=\\s*(\\{[\\s\\S]*?\\})\\s*;").find(code)?.groupValues?.get(1) ?: return
         val want = runCatching { org.json.JSONObject(body) }.getOrNull() ?: return
         // 之前畫過的（同一個遊戲上次畫到一半、或改版前的）可以沿用
         fun readArt(x: File?) = x?.let { artFile(it) }?.takeIf { it.exists() }?.let { runCatching { org.json.JSONObject(it.readText()) }.getOrNull() }
-        val old = readArt(f) ?: readArt(prev)
+        val keys = want.keys().asSequence().take(MAX_ART).toList()
+        // 「重新畫圖」：圖都齊了就整組重畫；還缺圖（上次畫到一半）就只補缺的
+        val have = readArt(f) ?: readArt(prev)
+        val old = if (force && have != null && keys.all { k -> have.optJSONObject(k)?.optString("img").orEmpty().isNotEmpty() }) null else have
         val out = org.json.JSONObject()
-        val keys = want.keys().asSequence().take(6).toList()
+        if (keys.isEmpty()) return
         fun save() = runCatching { artFile(f).writeText(out.toString()) }
         fun enc(b: android.graphics.Bitmap, bg: Boolean): String {
-            val side = if (bg) 640 else 256
-            val sc = side.toFloat() / maxOf(b.width, b.height)
-            val small = android.graphics.Bitmap.createScaledBitmap(b, maxOf(1, (b.width * sc).toInt()), maxOf(1, (b.height * sc).toInt()), true)
+            val side = if (bg) 640 else 320
+            val sc = minOf(1f, side.toFloat() / maxOf(b.width, b.height))
+            val small = if (sc < 1f) android.graphics.Bitmap.createScaledBitmap(b, maxOf(1, (b.width * sc).toInt()), maxOf(1, (b.height * sc).toInt()), true) else b
             val bos = java.io.ByteArrayOutputStream()
             if (bg) small.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, bos) else small.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bos)
             if (small !== b) small.recycle()
@@ -341,61 +358,38 @@ GAME DESIGN (it must NOT feel basic):
         }
         // 寫程式的模型先關掉，讓出記憶體給畫圖
         if (coder != null) unload()
-        System.gc()
-        // 第一步：只用畫圖引擎把每張圖畫出來（每畫完一張就存，被關掉也不會白畫）
+        var drew = 0
         keys.forEachIndexed { i, k ->
             val desc = want.optString(k).take(200)
-            val reuse = old?.optJSONObject(k)?.takeIf { it.optString("d") == desc }
-            if (reuse != null) { out.put(k, reuse); return@forEachIndexed }
-            onStage("🎨 畫遊戲圖片 ${i + 1}/${keys.size}：$k（第一次要啟動畫圖引擎）")
+            if (desc.isBlank() || cancelled) return@forEachIndexed
+            val reuse = old?.optJSONObject(k)?.takeIf { it.optString("d") == desc && it.optString("img").isNotEmpty() }
+            if (reuse != null) { out.put(k, reuse); save(); return@forEachIndexed }
+            onStage("🎨 畫遊戲圖片 ${i + 1}/${keys.size}：$k" + if (drew == 0) "（第一張要先啟動畫圖引擎）" else "")
+            Llama.crumb("做遊戲：畫圖 ${i + 1}/${keys.size}（$k）")
             val bg = k.startsWith("bg", true)
             val prompt = "2D game art, illustration, vibrant colors, $desc" +
                 if (bg) ", game background scenery, no characters, no text" else ", single game sprite, full body, centered, plain white background, no text"
             runCatching {
                 val b = NpuDream.generate(ctx, prompt, 20, light = true)
-                // 角色先存 512 的原圖，等一下再去背
-                val data = if (bg) enc(b, true) else {
-                    val sc = 512f / maxOf(b.width, b.height)
-                    val m = if (sc < 1f) android.graphics.Bitmap.createScaledBitmap(b, (b.width * sc).toInt(), (b.height * sc).toInt(), true) else b
-                    val bos = java.io.ByteArrayOutputStream(); m.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bos)
-                    if (m !== b) m.recycle()
-                    "data:image/png;base64," + android.util.Base64.encodeToString(bos.toByteArray(), android.util.Base64.NO_WRAP)
-                }
+                val data = enc(b, bg)
                 b.recycle()
                 data
-            }.onSuccess { out.put(k, org.json.JSONObject().put("d", desc).put("img", it).put("cut", bg)); save() }
-            System.gc()
+            }.onSuccess { out.put(k, org.json.JSONObject().put("d", desc).put("img", it).put("cut", true)); save(); drew++ }
+                .onFailure { Llama.crumb("做遊戲：畫圖 $k 沒成功（${it.message?.take(40)}）") }
         }
-        // 第二步：關掉畫圖引擎，再一張一張去背（兩個不同時佔記憶體）
+        Llama.crumb("做遊戲：圖畫完了，關閉畫圖引擎")
         runCatching { NpuDream.stop() }
-        System.gc()
-        if (ModelStore.isReady(ctx, AiModel.RMBG)) keys.forEach { k ->
-            val o = out.optJSONObject(k) ?: return@forEach
-            if (o.optBoolean("cut")) return@forEach
-            onStage("✂️ 角色去背：$k")
-            runCatching {
-                val raw = android.util.Base64.decode(o.getString("img").substringAfter(","), android.util.Base64.DEFAULT)
-                val b = android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size)
-                val c = PhotoTools.cutoutBitmap(ctx, b)
-                val data = enc(c, false)
-                b.recycle(); if (c !== b) c.recycle()
-                data
-            }.onSuccess { o.put("img", it).put("cut", true); save() }
-            System.gc()
-        }
-        runCatching { PhotoTools.release() }
-        // 沒去背的角色縮小成 256
-        keys.forEach { k ->
-            val o = out.optJSONObject(k) ?: return@forEach
-            if (o.optBoolean("cut") || k.startsWith("bg", true)) return@forEach
-            runCatching {
-                val raw = android.util.Base64.decode(o.getString("img").substringAfter(","), android.util.Base64.DEFAULT)
-                val b = android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size)
-                if (maxOf(b.width, b.height) > 256) o.put("img", enc(b, false))
-                b.recycle()
-            }
-        }
         if (out.length() > 0) save()
+        Llama.crumb("做遊戲：畫圖結束")
+    }
+
+    /** 幫遊戲畫圖。畫到一半 App 被關掉的話下次開會提醒（遊戲本身照樣能玩）；連續兩次就先不自動畫 */
+    private fun drawArt(ctx: Context, f: File, prev: File?, onStage: (String) -> Unit) {
+        if (!NpuDream.anyReady(ctx)) return
+        if (sp(ctx).getInt("art_crash", 0) >= 2) { onStage("（之前畫圖時 App 連續被關掉兩次，這次先不畫圖；說「重新畫圖」可以再試）"); return }
+        sp(ctx).edit().putString("art_pending", f.absolutePath).commit()
+        runCatching { makeArt(ctx, f, f.readText(), prev, false, onStage) }
+        sp(ctx).edit().remove("art_pending").putInt("art_crash", 0).apply()
     }
 
     /** 試玩：在看不見的瀏覽器載入遊戲、按「開始」，回傳出現的錯誤（在 AI 執行緒呼叫） */
@@ -520,14 +514,25 @@ GAME DESIGN (it must NOT feel basic):
         GameBuildService.start(app)
         var result: File? = null
         var err: String? = null
+        lastSummary = ""
+        cancelled = false
+        var lastKey = ""
+        var lastAt = 0L
         try {
-            result = buildInner(ctx, request, modify, godotNew, resumeCode) { st -> onStage(st); GameBuildService.update(app, st) }
+            result = buildInner(ctx, request, modify, godotNew, resumeCode) { st ->
+                onStage(st); GameBuildService.update(app, st)
+                // 當掉時知道做到哪一步：階段有變、或隔一陣子就記一筆
+                val key = st.take(8)
+                val now = System.currentTimeMillis()
+                if (key != lastKey || now - lastAt > 30_000L) { lastKey = key; lastAt = now; Llama.crumb("做遊戲：" + st.take(50)) }
+            }
             clearProgress(app)
             return result
         } catch (e: Throwable) {
             err = e.message; throw e
         } finally {
             restoreBrain(ctx)
+            Llama.crumb(if (err == null) "做遊戲結束（成功）" else "做遊戲結束（沒成功：${err.take(40)}）")
             GameBuildService.finish(app, result, err)
         }
     }
@@ -560,19 +565,13 @@ GAME DESIGN (it must NOT feel basic):
     )
     private val TPL_SRC = HashMap<String, String>()
     private fun tplSrc(ctx: Context, id: String) = TPL_SRC.getOrPut(id) { ctx.assets.open("templates/$id.js").bufferedReader().use { it.readText() } }
-    /** 範本裡的預設設定（給模型當範例） */
-    private fun tplExample(src: String): String {
-        val a = src.indexOf("GK.config(") + "GK.config(".length
-        var d = 0; var i = a; var q: Char? = null
-        while (i < src.length) { val c = src[i]
-            if (q != null) { if (c == '\\') i++ else if (c == q) q = null }
-            else when (c) { '\'', '"', '`' -> q = c; '{' -> d++; '}' -> { d--; if (d == 0) return src.substring(a, i + 1) } }
-            i++ }
-        return "{}"
-    }
     /** 比較具體的類型先比（例如「第一人稱射擊」不要被當成彈幕射擊） */
     private val TPL_ORDER = listOf("fps", "monopoly", "tactics", "rpg", "td", "brawler", "survivor", "runner", "match3", "platformer", "shmup")
     fun detectTemplate(text: String): Tpl? = TPL_ORDER.mapNotNull { id -> TEMPLATES.firstOrNull { it.id == id } }.firstOrNull { it.keys.containsMatchIn(text) }
+    /** 做好之後提示可以怎麼改（範本遊戲和從頭寫的遊戲能改的東西不一樣） */
+    fun editHint(f: File): String = if (tplOf(f) != null) "想調整就直接說，例如「改成太空主題」「主角換成貓」「難一點」「重新畫圖」；說「不改了」結束修改。"
+        else "想調整就直接說，例如「球太快」「加音效」「難一點」；說「不改了」結束修改。"
+
     private fun tplOf(f: File?): Tpl? { val h = runCatching { f?.readText() }.getOrNull() ?: return null
         val id = Regex("/\\*TPL:(\\w+)\\*/").find(h)?.groupValues?.get(1) ?: return null; return TEMPLATES.firstOrNull { it.id == id } }
     private fun cfgOf(f: File): String? = Regex("/\\*CFG_START\\*/window\\.CFG = ([\\s\\S]*?);/\\*CFG_END\\*/").find(f.readText())?.groupValues?.get(1)
@@ -588,45 +587,67 @@ GAME DESIGN (it must NOT feel basic):
             "<script>/*TPL:${t.id}*/\n${tplSrc(ctx, t.id)}</script>\n</body>\n</html>\n"
     }
 
-    /** 用範本做（或改）遊戲：模型只寫設定 JSON */
+    /** 範本的預設設定（標準 JSON；打包時由 tools/tplmeta.js 從範本產生） */
+    @Volatile private var metaCache: org.json.JSONObject? = null
+    private fun tplDef(ctx: Context, id: String): org.json.JSONObject {
+        val m = metaCache ?: org.json.JSONObject(ctx.assets.open("templates/meta.json").bufferedReader().use { it.readText() }).also { metaCache = it }
+        return GameTheme.copy(m.getJSONObject(id))
+    }
+
+    /** 最近一次做好的遊戲的簡介（故事、登場角色），顯示在聊天裡 */
+    @Volatile var lastSummary = ""
+
+    private val BROKEN = Regex("打不開|進不去|黑屏|黑畫面|一片黑|漆黑|壞掉|壞了|修好|當掉|沒有?反應|卡住|不能玩|不會動")
+
+    /**
+     * 用範本做（或改）遊戲。
+     * 遊戲程式、數值、關卡結構用測過的範本；內容（名稱、圖示、故事、難度、圖片描述）交給平常聊天的模型填。
+     * 不用載入十幾 GB 的寫程式模型：比較快，不會把手機記憶體擠爆，模型寫錯也不會讓遊戲打不開。
+     */
     private fun buildFromTemplate(ctx: Context, t: Tpl, request: String, oldFile: File?, onStage: (String) -> Unit): File {
-        val (l, m) = pickLlama(ctx, onStage)
-        val example = tplExample(tplSrc(ctx, t.id))
-        val sys = (if (m == AiModel.GPTOSS) "Reasoning: low\n" else "") +
-            "You configure a finished, tested mobile game template (${t.name}). You do NOT write code. " +
-            "Output ONLY one JSON object inside a ```json block with the SAME structure and keys as the example " +
-            "(you may change values, rename things, add or remove items in arrays, invent new ones that fit the theme). Rules:\n" +
-            "- All player-facing text (title, subtitle, story, names, desc) in Traditional Chinese (Taiwan), lively and fitting the theme.\n" +
-            "- Every item needs a fitting emoji as fallback art. Keep ids short lowercase English.\n" +
-            "- Keep numbers in a sensible range similar to the example; make difficulty fit the request.\n" +
-            "- Add an \"art\" object: up to 6 entries, keys chosen from: ${t.artKeys}; values are short ENGLISH image descriptions in one consistent art style.\n" +
-            "Example (defaults):\n$example"
-        val user = if (oldFile != null) "Current configuration:\n```json\n${cfgOf(oldFile) ?: "{}"}\n```\nThe player asks for this change (in Chinese): $request\nReturn the COMPLETE updated JSON."
-            else "Configure the game for this request (in Chinese): $request"
-        val special = if (m == AiModel.GPTOSS) "<|channel|>final<|message|>" else ""
-        val tag = if (oldFile != null) "🛠️ 調整遊戲設定中…" else "🎮 設計「${t.name}」遊戲內容中…"
-        fun ask(): org.json.JSONObject? {
-            running = l
-            try {
-                runCatching { l.newChat() }
-                onStage(tag)
-                val out = clean(l.write(sys, user, 3000, 0.6f, special, "```json\n{") { p -> onStage("$tag 已寫 ${p.length} 字") })
-                val a = out.indexOf('{'); val b = out.lastIndexOf('}')
-                if (a < 0 || b <= a) return null
-                return runCatching { org.json.JSONObject(out.substring(a, b + 1)) }.getOrNull()
-            } finally { running = null }
+        val def = tplDef(ctx, t.id)
+        val plan = GameTheme.plan(t.id, def)
+        val old = oldFile?.let { f -> cfgOf(f)?.let { runCatching { org.json.JSONObject(it) }.getOrNull() } }
+        val cur = if (old != null) GameTheme.normalize(def, old, plan) else GameTheme.copy(def)
+        val modify = oldFile != null
+        val tag = if (modify) "🛠️ 調整遊戲內容中（約半分鐘）…" else "🎮 設計「${t.name}」的遊戲內容中（取名字、寫故事，約半分鐘到一分鐘）…"
+        onStage(tag)
+        // 玩家只是在講難度、或說遊戲壞了：不用問模型
+        val lv = if (modify) GameTheme.levelFromRequest(request, cur.optDouble("difficulty", 1.0)) else null
+        val repair = modify && BROKEN.containsMatchIn(request)
+        var cfg = cur
+        var themed = false
+        if (!repair && (lv == null || request.length > 14)) {
+            val brain = Assistant.brain ?: run { onStage("🧠 載入平常的模型…"); Assistant.loadNow(ctx) }
+            if (brain != null) {
+                val (sys, user) = GameTheme.prompt(t.name, request, cur, plan, modify)
+                for (attempt in 1..2) {
+                    onStage(if (attempt == 1) tag else "$tag（再試一次）")
+                    Llama.crumb("做遊戲：請平常的模型設計「${t.name}」的內容（第 $attempt 次）")
+                    val out = runCatching { brain.design(sys, user) }.getOrElse { "" }
+                    if (cancelled) throw IllegalStateException("已停止")
+                    val r = GameTheme.apply(cur, plan, out)
+                    // 改名字、改難度、改圖片描述，有一樣就算有改到
+                    val diffChanged = r.cfg.optDouble("difficulty", 1.0) != cur.optDouble("difficulty", 1.0)
+                    if (r.changed > 0 || (modify && (diffChanged || r.arts > 0))) { cfg = r.cfg; themed = true; break }
+                }
+            }
+            if (!themed && !modify) onStage("⚠️ 模型沒寫出內容，先用預設的名稱")
         }
-        val cfg = ask() ?: ask() ?: (oldFile?.let { f -> cfgOf(f)?.let { runCatching { org.json.JSONObject(it) }.getOrNull() } }
-            ?: org.json.JSONObject().also { onStage("⚠️ 模型沒填好設定，先用預設內容") })
+        if (lv != null) cfg.put("difficulty", lv)
+        else if (!modify) GameTheme.level(request)?.let { cfg.put("difficulty", it) }
+        if (modify && !themed && lv == null && !repair) throw IllegalStateException(
+            "這次沒改成功。這類遊戲可以改：主題和名稱（例如「主角換成貓」「改成太空主題」）、故事、難度（「難一點／簡單一點」），或說「重新畫圖」。")
+        GameTheme.applyDifficulty(def, cfg)
         val title = cfg.optString("title").ifBlank { t.name }.replace(Regex("[\\\\/:*?\"<>|]"), "").take(20)
         val f = File(dir(ctx), "${title}_${System.currentTimeMillis()}.html")
         f.writeText(tplHtml(ctx, t, cfg))
         clearProgress(ctx)
         sp(ctx).edit().putString("last", f.absolutePath).apply()
         editing = true
-        sp(ctx).edit().putString("art_pending", f.absolutePath).commit()
-        runCatching { makeArt(ctx, f, f.readText(), oldFile, onStage) }
-        sp(ctx).edit().remove("art_pending").apply()
+        lastSummary = GameTheme.summary(cfg, plan)
+        Llama.crumb("做遊戲：「$title」已存檔（範本 ${t.id}）")
+        drawArt(ctx, f, oldFile, onStage)
         return f
     }
 
@@ -729,11 +750,7 @@ GAME DESIGN (it must NOT feel basic):
         // 程式寫好了：清掉「中斷進度」（之後畫圖被關掉也不會叫你重寫）
         clearProgress(ctx)
         if (godot) runCatching { exportGodot(ctx, f) }
-        else {
-            sp(ctx).edit().putString("art_pending", f.absolutePath).commit()
-            runCatching { makeArt(ctx, f, f.readText(), oldFile, onStage) }
-            sp(ctx).edit().remove("art_pending").apply()
-        }
+        else drawArt(ctx, f, oldFile, onStage)
         return f
     }
 

@@ -23,10 +23,12 @@ set(GGML_LLAMAFILE ON CACHE BOOL "" FORCE)
 set(GGML_CPU_KLEIDIAI OFF CACHE BOOL "" FORCE) # 開了會當掉，先關
 set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod+i8mm+fp16" CACHE STRING "" FORCE)
 
+# 固定用一個確定的版本（不要每次打包都抓當天最新的：引擎一天改好幾次，行為會在我們沒改任何東西時自己變）。
+# 要升級時改這個標籤，並先用 llamajni.cpp 對新版標頭檢查過。
 FetchContent_Declare(
     llama
     GIT_REPOSITORY https://github.com/ggml-org/llama.cpp
-    GIT_TAG master
+    GIT_TAG b13005
     GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(llama)
