@@ -135,8 +135,8 @@ object GameTheme {
             "platformer" -> listOf(one("player", "player"), arr("enemy_", "enemies"), one("goal", "goal"), one("coin", "coin"), one("powerup", "powerup"))
             "match3" -> listOf(arr("tile_", "tiles"), one("bomb", "bomb"), one("rainbow", "rainbow"))
             "runner" -> listOf(one("player", "player"), arr("obstacle_", "obstacles"), one("coin", "coin"), arr("item_", "powerups"))
-            "fps" -> listOf(arr("enemy_", "enemies"), arr("weapon_", "weapons"),
-                one("item_health", "items", "health") + one("item_ammo", "items", "ammo") + one("item_key", "items", "key"))
+            // 第一人稱射擊的 3D 畫面用內建的像素美術；AI 只畫標題背景
+            "fps" -> emptyList()
             "rpg" -> listOf(one("player", "hero"), one("boss", "bosses", 0), arr("enemy_", "enemies"))
             "tactics" -> listOf(one("boss", "boss"), arr("unit_", "units"), arr("enemy_", "enemies"))
             "monopoly" -> listOf(arr("player_", "players", true))
